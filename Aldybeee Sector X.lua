@@ -2022,167 +2022,101 @@ createCopyWhatSetting("StarterPlayer")
 
 SaveMapName.Text = tostring(game.PlaceId).."MapCopy"
 
+local isSavingMap = false
 SaveMapButton.MouseButton1Click:connect(function()
-	local copyWhat = {}
+	if isSavingMap then return end
+	isSavingMap = true
 
-	local copyGroup = Instance.new("Model",game.ReplicatedStorage)
+	local fileName = (SaveMapName.Text ~= "" and SaveMapName.Text or (tostring(game.PlaceId) .. "_MapCopy"))
+	fileName = string.gsub(fileName, "%.rbxm[x]?$", "")
+	fileName = string.gsub(fileName, "%.rbxl[x]?$", "")
 
-	local copyScripts = SaveMapSettings.SaveScripts
+	SaveMapButton.Text = "Loading Saver..."
 
-	local copyTerrain = SaveMapSettings.SaveTerrain
-
-	local lightingProperties = SaveMapSettings.LightingProperties
-
-	local cameraInstances = SaveMapSettings.CameraInstances
-
-	-----------------------------------------------------------------------------------
-
-	for i,v in pairs(SaveMapSettings.CopyWhat) do
-		if v then
-			table.insert(copyWhat,i)
+	local function fetchUrl(url)
+		local ok, res = pcall(function()
+			return game:HttpGet(url, true)
+		end)
+		if ok and type(res) == "string" and #res > 1000 and not string.find(res, "404: Not Found", 1, true) then
+			return res
 		end
+		local req = rawget(_G, "request") or rawget(_G, "http_request") or (http and http.request)
+		if type(req) == "function" then
+			local okR, resp = pcall(req, {Url = url, Method = "GET"})
+			if okR and type(resp) == "table" and type(resp.Body) == "string" and #resp.Body > 1000 then
+				return resp.Body
+			end
+		end
+		return nil
 	end
 
-	local consoleFunc = printconsole or writeconsole
+	local okLoad, synsaveinstance = pcall(function()
+		local src = nil
+		if type(isfile) == "function" and type(readfile) == "function" and isfile("saveinstance.luau") then
+			src = readfile("saveinstance.luau")
+		end
+		if not src or #src < 1000 then
+			local urls = {
+				"https://raw.githubusercontent.com/luau/UniversalSynSaveInstance/main/saveinstance.luau",
+				"https://codeberg.org/phoriah/UniversalSynSaveInstance/raw/branch/main/saveinstance.luau",
+			}
+			for _, u in ipairs(urls) do
+				src = fetchUrl(u)
+				if src then
+					if type(writefile) == "function" then pcall(writefile, "saveinstance.luau", src) end
+					break
+				end
+			end
+		end
+		assert(src and #src > 1000, "Taruh file saveinstance.luau manual di folder workspace Potassium.")
+		return loadstring(src, "saveinstance")()
+	end)
 
-	if consoleFunc then
-		consoleFunc("Raspberry Pi's place copier loaded.")
-		consoleFunc("Copying map of game "..tostring(game.PlaceId)..".")
+	local savedOk, errMsg = false, ""
+	if okLoad and type(synsaveinstance) == "function" then
+		SaveMapButton.Text = "Saving Full..."
+		savedOk, errMsg = pcall(function()
+			synsaveinstance({
+				FilePath = fileName,
+				mode = "full",
+				noscripts = not SaveMapSettings.SaveScripts,
+				NilInstances = true,
+				SaveBytecode = true,
+				DecompileJobless = false,
+				RemovePlayerCharacters = true,
+				IsolateStarterPlayer = true,
+				IgnoreDefaultProperties = true, -- File jauh lebih ringan & cepat dibuka di Studio
+				ShowStatus = true,              -- Menampilkan progres save di layar
+				ReadMe = false,
+			})
+		end)
+	else
+		errMsg = "Gagal muat UniversalSynSaveInstance: " .. tostring(synsaveinstance)
 	end
 
-	function archivable(root)
-		for i,v in pairs(root:GetChildren()) do
-			if not game.Players:GetPlayerFromCharacter(v) then
-				v.Archivable = true
-				archivable(v)
+	local foundFile = nil
+	if type(isfile) == "function" then
+		for _, ext in ipairs({".rbxl", ".rbxlx"}) do
+			if isfile(fileName .. ext) then
+				foundFile = fileName .. ext
+				break
 			end
 		end
 	end
 
-	function decompileS(root)
-		for i,v in pairs(root:GetChildren()) do
-			pcall(function()
-				if v:IsA("LocalScript") then
-					local isDisabled = v.Disabled
-					v.Disabled = true
-					v.Source = decompile(v)
-					v.Disabled = isDisabled
-
-					if v.Source == "" then
-						if consoleFunc then consoleFunc("LocalScript "..v.Name.." had a problem decompiling.") end
-					else
-						if consoleFunc then consoleFunc("LocalScript "..v.Name.." decompiled.") end
-					end
-				elseif v:IsA("ModuleScript") then
-					v.Source = decompile(v)
-
-					if v.Source == "" then
-						if consoleFunc then consoleFunc("ModuleScript "..v.Name.." had a problem decompiling.") end
-					else
-						if consoleFunc then consoleFunc("ModuleScript "..v.Name.." decompiled.") end
-					end
-				end
-			end)
-			decompileS(v)
-		end
+	if foundFile then
+		print("[DEX MAP SAVER] File terverifikasi di workspace:", foundFile)
+		SaveMapButton.Text = "Saved: " .. foundFile
+	elseif savedOk then
+		SaveMapButton.Text = "Done (Cek workspace)"
+	else
+		warn("[DEX MAP SAVER] Gagal:", tostring(errMsg))
+		SaveMapButton.Text = "Gagal (Cek F9)"
 	end
 
-	for i,v in pairs(copyWhat) do archivable(game[v]) end
-
-	for j,obj in pairs(copyWhat) do
-		if obj ~= "StarterPlayer" then
-			local newFolder = Instance.new("Folder",copyGroup)
-			newFolder.Name = obj
-			for i,v in pairs(game[obj]:GetChildren()) do
-				if v ~= copyGroup then
-					pcall(function()
-						v:Clone().Parent = newFolder
-					end)
-				end
-			end
-		else
-			local newFolder = Instance.new("Model",copyGroup)
-			newFolder.Name = "StarterPlayer"
-			for i,v in pairs(game[obj]:GetChildren()) do
-				local newObj = Instance.new("Folder",newFolder)
-				newObj.Name = v.Name
-				for _,c in pairs(v:GetChildren()) do
-					if c.Name ~= "ControlScript" and c.Name ~= "CameraScript" then
-						c:Clone().Parent = newObj
-					end
-				end
-			end
-		end
-	end
-
-	if workspace.CurrentCamera and cameraInstances then
-		local cameraFolder = Instance.new("Model",copyGroup)
-		cameraFolder.Name = "CameraItems"
-		for i,v in pairs(workspace.CurrentCamera:GetChildren()) do v:Clone().Parent = cameraFolder end
-	end
-
-	if copyTerrain then
-		local myTerrain = workspace.Terrain:CopyRegion(workspace.Terrain.MaxExtents)
-		myTerrain.Parent = copyGroup
-	end
-
-	function saveProp(obj,prop,par)
-		local myProp = obj[prop]
-		if type(myProp) == "boolean" then
-			local newProp = Instance.new("BoolValue",par)
-			newProp.Name = prop
-			newProp.Value = myProp
-		elseif type(myProp) == "number" then
-			local newProp = Instance.new("IntValue",par)
-			newProp.Name = prop
-			newProp.Value = myProp
-		elseif type(myProp) == "string" then
-			local newProp = Instance.new("StringValue",par)
-			newProp.Name = prop
-			newProp.Value = myProp
-		elseif type(myProp) == "userdata" then -- Assume Color3
-			pcall(function()
-				local newProp = Instance.new("Color3Value",par)
-				newProp.Name = prop
-				newProp.Value = myProp
-			end)
-		end
-	end
-
-	if lightingProperties then
-		local lightingProps = Instance.new("Model",copyGroup)
-		lightingProps.Name = "LightingProperties"
-
-		saveProp(game.Lighting,"Ambient",lightingProps)
-		saveProp(game.Lighting,"Brightness",lightingProps)
-		saveProp(game.Lighting,"ColorShift_Bottom",lightingProps)
-		saveProp(game.Lighting,"ColorShift_Top",lightingProps)
-		saveProp(game.Lighting,"GlobalShadows",lightingProps)
-		saveProp(game.Lighting,"OutdoorAmbient",lightingProps)
-		saveProp(game.Lighting,"Outlines",lightingProps)
-		saveProp(game.Lighting,"GeographicLatitude",lightingProps)
-		saveProp(game.Lighting,"TimeOfDay",lightingProps)
-		saveProp(game.Lighting,"FogColor",lightingProps)
-		saveProp(game.Lighting,"FogEnd",lightingProps)
-		saveProp(game.Lighting,"FogStart",lightingProps)
-	end
-
-	if decompile and copyScripts then
-		decompileS(copyGroup)
-	end
-
-	if SaveInstance then
-		SaveInstance(copyGroup,SaveMapName.Text..".rbxm")
-	elseif saveinstance then
-		saveinstance(getelysianpath()..SaveMapName.Text..".rbxm",copyGroup)
-	end
-	--print("Saved!")
-	if consoleFunc then
-		consoleFunc("The map has been copied.")
-	end
-	SaveMapButton.Text = "The map has been saved"
-	wait(5)
+	task.wait(4)
 	SaveMapButton.Text = "Save"
+	isSavingMap = false
 end)
 
 -- End Copier
@@ -8695,7 +8629,9 @@ openEvent.Event:connect(function(...)
 end)
 
 clipboardButton.MouseButton1Click:connect(function()
-	if Clipboard and Clipboard.set then
+	if setclipboard then
+		setclipboard(currentSource)
+	elseif Clipboard and Clipboard.set then
 		Clipboard.set(currentSource)
 	elseif CopyString then
 		CopyString(currentSource)
@@ -10004,6 +9940,28 @@ function InitMain()
 	Title.TextSize = 18
 	Title.TextTransparency = 0
 
+	local CloseBtn = Instance.new("TextButton")
+	CloseBtn.Name = "CloseButton"
+	CloseBtn.Parent = MainFrame
+	CloseBtn.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
+	CloseBtn.BackgroundTransparency = 0.2
+	CloseBtn.BorderSizePixel = 0
+	CloseBtn.Position = UDim2.new(1, -38, 0, 11)
+	CloseBtn.Size = UDim2.new(0, 28, 0, 28)
+	CloseBtn.Font = Enum.Font.GothamBold
+	CloseBtn.Text = "×"
+	CloseBtn.TextColor3 = Color3.fromRGB(245, 245, 245)
+	CloseBtn.TextSize = 18
+	CloseBtn.ZIndex = 5
+
+	local CloseCorner = Instance.new("UICorner")
+	CloseCorner.CornerRadius = UDim.new(0, 6)
+	CloseCorner.Parent = CloseBtn
+
+	CloseBtn.MouseButton1Click:Connect(function()
+		MainFrame.Visible = false
+	end)
+
 	design.Name = "design"
 	design.Parent = MainFrame
 	design.BackgroundColor3 = Color3.fromRGB(58, 58, 58)
@@ -10831,6 +10789,183 @@ Made for creators. Built for development.
 	RefreshPlayerLabels(players, Aldybeee.Blacklist)
 	RefreshPlayerLabels(players2, Aldybeee.FriendList)
 
+	-- ============================================================
+	-- SECTOR X BLACK EDITION REMAKE STYLER (FPP + ALL SUB-MENUS)
+	-- ============================================================
+	local SX_PANEL = Color3.fromRGB(12, 12, 12)
+	local SX_BTN = Color3.fromRGB(14, 14, 14)
+	local SX_BTN_ON = Color3.fromRGB(24, 36, 28)
+	local SX_INPUT = Color3.fromRGB(8, 8, 8)
+	local SX_BORDER = Color3.fromRGB(58, 58, 58)
+	local SX_BORDER_SOFT = Color3.fromRGB(36, 36, 36)
+	local SX_GREEN = Color3.fromRGB(92, 214, 141)
+	local SX_TEXT = Color3.fromRGB(245, 245, 245)
+	local SX_MUTED = Color3.fromRGB(175, 175, 175)
+
+	local function addCorner(obj, r)
+		if obj:FindFirstChildOfClass("UICorner") then return end
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, r or 8)
+		c.Parent = obj
+	end
+
+	local function addStroke(obj, col, thick, trans)
+		local s = obj:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+		s.Color = col or SX_BORDER
+		s.Thickness = thick or 1
+		s.Transparency = trans or 0.25
+		s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		s.Parent = obj
+		return s
+	end
+
+	local function stylePanel(frame, titleLbl, divider, addSubClose)
+		frame.BackgroundColor3 = SX_PANEL
+		frame.BackgroundTransparency = 0.08
+		frame.BorderSizePixel = 0
+		addCorner(frame, 12)
+		addStroke(frame, SX_BORDER, 1.3, 0.2)
+
+		if titleLbl then
+			titleLbl.Font = Enum.Font.GothamBold
+			titleLbl.TextColor3 = SX_TEXT
+			titleLbl.TextTransparency = 0
+			titleLbl.TextSize = 16
+		end
+		if divider then
+			divider.BackgroundColor3 = SX_BORDER_SOFT
+			divider.BackgroundTransparency = 0
+		end
+		if addSubClose and not frame:FindFirstChild("SubCloseBtn") then
+			local cb = Instance.new("TextButton")
+			cb.Name = "SubCloseBtn"
+			cb.Parent = frame
+			cb.BackgroundColor3 = Color3.fromRGB(26, 26, 26)
+			cb.BackgroundTransparency = 0.15
+			cb.BorderSizePixel = 0
+			cb.Position = UDim2.new(1, -36, 0, 11)
+			cb.Size = UDim2.new(0, 26, 0, 26)
+			cb.Font = Enum.Font.GothamBold
+			cb.Text = "×"
+			cb.TextColor3 = SX_TEXT
+			cb.TextSize = 16
+			cb.ZIndex = 6
+			addCorner(cb, 6)
+			addStroke(cb, SX_BORDER_SOFT, 1, 0.25)
+			cb.MouseButton1Click:Connect(function()
+				frame.Visible = false
+			end)
+		end
+	end
+
+	local function styleButton(btn, isToggle)
+		btn.AutoButtonColor = false
+		btn.Font = Enum.Font.GothamBold
+		btn.TextColor3 = SX_TEXT
+		btn.TextSize = 12
+		btn.BackgroundColor3 = SX_BTN
+		btn.BackgroundTransparency = 0.12
+		btn.BorderSizePixel = 0
+		addCorner(btn, 7)
+		local st = addStroke(btn, SX_BORDER_SOFT, 1, 0.25)
+
+		if isToggle then
+			btn:GetPropertyChangedSignal("BackgroundColor3"):Connect(function()
+				local c = btn.BackgroundColor3
+				if c == Color3.new(0, 0, 0) then
+					btn.BackgroundColor3 = SX_BTN_ON
+					btn.TextColor3 = SX_GREEN
+					st.Color = SX_GREEN
+					st.Transparency = 0.1
+				elseif c == Color3.new(1, 1, 1) then
+					btn.BackgroundColor3 = SX_BTN
+					btn.TextColor3 = SX_TEXT
+					st.Color = SX_BORDER_SOFT
+					st.Transparency = 0.25
+				end
+			end)
+		end
+	end
+
+	local function styleInput(box)
+		box.Font = Enum.Font.GothamBold
+		box.TextColor3 = SX_TEXT
+		box.TextSize = 12
+		box.BackgroundColor3 = SX_INPUT
+		box.BackgroundTransparency = 0.1
+		box.BorderSizePixel = 0
+		addCorner(box, 6)
+		addStroke(box, SX_BORDER_SOFT, 1, 0.25)
+	end
+
+	-- 1. MainFrame & semua tombol utama
+	stylePanel(MainFrame, Title, design, false)
+	for _, obj in ipairs(buttons:GetChildren()) do
+		if obj:IsA("TextButton") then
+			styleButton(obj, true)
+		end
+	end
+
+	-- 2. Sub-Menu: Settings, Information, Blacklist, Friends List
+	stylePanel(Settings_2, Title_3, design_3, true)
+	stylePanel(Information_2, Title_2, design_2, true)
+	stylePanel(Blacklist, nigga, niggerfaggot, true)
+	stylePanel(Whitelist, nigga2, niggerfaggot2, true)
+
+	-- 3. Isi Settings
+	buttons_3.ScrollBarImageColor3 = SX_BORDER
+	buttons_3.ScrollBarThickness = 4
+	for _, obj in ipairs(buttons_3:GetChildren()) do
+		if obj:IsA("TextLabel") then
+			obj.Font = Enum.Font.GothamBold
+			obj.TextColor3 = SX_MUTED
+			obj.TextTransparency = 0
+			obj.TextSize = 12
+			obj.TextXAlignment = Enum.TextXAlignment.Left
+		elseif obj:IsA("TextBox") then
+			styleInput(obj)
+		elseif obj:IsA("TextButton") then
+			styleButton(obj, false)
+		end
+	end
+
+	-- 4. Isi Information
+	buttons_2.ScrollBarImageColor3 = SX_BORDER
+	buttons_2.ScrollBarThickness = 4
+	TextLabel.Font = Enum.Font.GothamBold
+	TextLabel.TextColor3 = SX_MUTED
+	TextLabel.TextTransparency = 0
+	TextLabel.TextSize = 13
+
+	-- 5. Isi Blacklist & Friends List
+	for _, scroll in ipairs({players, players2}) do
+		scroll.ScrollBarImageColor3 = SX_BORDER
+		scroll.ScrollBarThickness = 4
+		scroll.BackgroundColor3 = SX_INPUT
+		scroll.BackgroundTransparency = 0.2
+		addCorner(scroll, 8)
+		addStroke(scroll, SX_BORDER_SOFT, 1, 0.3)
+		local function styleEntry(c)
+			if c:IsA("TextLabel") then
+				c.Font = Enum.Font.GothamBold
+				c.TextColor3 = SX_TEXT
+				c.TextSize = 13
+			end
+		end
+		for _, c in ipairs(scroll:GetChildren()) do styleEntry(c) end
+		scroll.ChildAdded:Connect(styleEntry)
+	end
+
+	for _, holder in ipairs({buttonsex, buttonsex2}) do
+		for _, obj in ipairs(holder:GetChildren()) do
+			if obj:IsA("TextBox") then
+				styleInput(obj)
+			elseif obj:IsA("TextButton") then
+				styleButton(obj, false)
+			end
+		end
+	end
+
 	ESPToggle.MouseButton1Click:connect(function()
 		Aldybeee.ESPEnabled = not Aldybeee.ESPEnabled
 		if Aldybeee.ESPEnabled then
@@ -11036,7 +11171,7 @@ Made for creators. Built for development.
 				find:Destroy()
 			end
 
-			Crosshairs.BackgroundColor3 = Color3.new(1, 1, 1)
+			Crosshair.BackgroundColor3 = Color3.new(1, 1, 1)
 		end
 	end)
 
@@ -11179,85 +11314,31 @@ Made for creators. Built for development.
 		end
 	end)
 
-	FriendColor.FocusLost:connect(function()
-		local R, G, B = string.match(RemoveSpacesFromString(FriendColor.Text), "(%d+),(%d+),(%d+)")
-		R = tonumber(R)
-		G = tonumber(G)
-		B = tonumber(B)
-		if R > 1 then
-			R = R / 255
+	local function parseColorInput(text, currentColor)
+		local R, G, B = string.match(RemoveSpacesFromString(text), "(%d+%.?%d*),(%d+%.?%d*),(%d+%.?%d*)")
+		R, G, B = tonumber(R), tonumber(G), tonumber(B)
+		if not R or not G or not B then
+			return currentColor
 		end
-		if G > 1 then
-			G = G / 255
+		if R > 1 or G > 1 or B > 1 then
+			R, G, B = R / 255, G / 255, B / 255
 		end
-		if B > 1 then
-			B = B / 255
-		end
+		return Color3.new(math.clamp(R, 0, 1), math.clamp(G, 0, 1), math.clamp(B, 0, 1))
+	end
 
-		if R ~= nil and G ~= nil and B ~= nil then
-			if not (R > 1 and G > 1 and B > 1) and not (R < 0 and G < 0 and B < 0) then
-				Aldybeee.Colors.Ally = Color3.new(R, G, B)
-				FriendColor.Text = tostring(Aldybeee.Colors.Friend)
-			else
-				FriendColor.Text = tostring(Aldybeee.Colors.Friend)
-			end
-		else
-			FriendColor.Text = tostring(Aldybeee.Colors.Friend)
-		end
+	FriendColor.FocusLost:connect(function()
+		Aldybeee.Colors.Friend = parseColorInput(FriendColor.Text, Aldybeee.Colors.Friend)
+		FriendColor.Text = tostring(Aldybeee.Colors.Friend)
 	end)
 
 	NeutralColor.FocusLost:connect(function()
-		local R, G, B = string.match(RemoveSpacesFromString(NeutralColor.Text), "(%d+),(%d+),(%d+)")
-		R = tonumber(R)
-		G = tonumber(G)
-		B = tonumber(B)
-		if R > 1 then
-			R = R / 255
-		end
-		if G > 1 then
-			G = G / 255
-		end
-		if B > 1 then
-			B = B / 255
-		end
-
-		if R ~= nil and G ~= nil and B ~= nil then
-			if not (R > 1 and G > 1 and B > 1) and not (R < 0 and G < 0 and B < 0) then
-				Aldybeee.Colors.Ally = Color3.new(R, G, B)
-				NeutralColor.Text = tostring(Aldybeee.Colors.Neutral)
-			else
-				NeutralColor.Text = tostring(Aldybeee.Colors.Neutral)
-			end
-		else
-			NeutralColor.Text = tostring(Aldybeee.Colors.Neutral)
-		end
+		Aldybeee.Colors.Neutral = parseColorInput(NeutralColor.Text, Aldybeee.Colors.Neutral)
+		NeutralColor.Text = tostring(Aldybeee.Colors.Neutral)
 	end)
 
 	CrosshairColor.FocusLost:connect(function()
-		local R, G, B = string.match(RemoveSpacesFromString(CrosshairColor.Text), "(%d+),(%d+),(%d+)")
-		R = tonumber(R)
-		G = tonumber(G)
-		B = tonumber(B)
-		if R > 1 then
-			R = R / 255
-		end
-		if G > 1 then
-			G = G / 255
-		end
-		if B > 1 then
-			B = B / 255
-		end
-
-		if R ~= nil and G ~= nil and B ~= nil then
-			if not (R > 1 and G > 1 and B > 1) and not (R < 0 and G < 0 and B < 0) then
-				Aldybeee.Colors.Ally = Color3.new(R, G, B)
-				EnemyColor.Text = tostring(Aldybeee.Colors.Crosshair)
-			else
-				EnemyColor.Text = tostring(Aldybeee.Colors.Crosshair)
-			end
-		else
-			EnemyColor.Text = tostring(Aldybeee.Colors.Crosshair)
-		end
+		Aldybeee.Colors.Crosshair = parseColorInput(CrosshairColor.Text, Aldybeee.Colors.Crosshair)
+		CrosshairColor.Text = tostring(Aldybeee.Colors.Crosshair)
 	end)
 
 	AutoFireToggle.MouseButton1Click:connect(function()
@@ -11492,6 +11573,7 @@ end
 InitMain()
 
 Run:BindToRenderStep("UpdateESP", Enum.RenderPriority.Character.Value, function()
+	if not Aldybeee.ESPEnabled then return end
 	for _, v in next, Plrs:GetPlayers() do
 		if v ~= MyPlr then
 			UpdateESP(v)
@@ -11601,9 +11683,14 @@ end)
 
 local succ, out = coroutine.resume(coroutine.create(function()
 	while true do
-		for _, v in next, Plrs:GetPlayers() do
-			UpdateChams(v)
-			Run.RenderStepped:wait()
+		if Aldybeee.CHAMSEnabled then
+			for _, v in next, Plrs:GetPlayers() do
+				if not Aldybeee.CHAMSEnabled then break end
+				UpdateChams(v)
+				Run.RenderStepped:wait()
+			end
+		else
+			task.wait(0.25)
 		end
 	end
 end))
@@ -11613,6 +11700,174 @@ if not succ then
 end
 
 end
+
+local function launchFlingGui()
+	local CoreGui = game:GetService("CoreGui")
+	local existing = CoreGui:FindFirstChild("SectorX_FlingPlayerGui")
+	if existing then
+		existing.Enabled = not existing.Enabled
+		return
+	end
+
+	local Players = game:GetService("Players")
+	local UserInputService = game:GetService("UserInputService")
+	local RunService = game:GetService("RunService")
+	local LocalPlayer = Players.LocalPlayer
+
+	-- Create GUI
+	local FlingGui = Instance.new("ScreenGui")
+	FlingGui.Name = "SectorX_FlingPlayerGui"
+	FlingGui.ResetOnSpawn = false
+	FlingGui.Parent = CoreGui
+
+	local Frame = Instance.new("Frame")
+	Frame.Size = UDim2.new(0, 200, 0, 100)
+	Frame.Position = UDim2.new(0.5, -100, 0.5, -50)
+	Frame.BackgroundColor3 = Color3.new(0, 0, 0)
+	Frame.BorderColor3 = Color3.new(0, 1, 0)
+	Frame.Parent = FlingGui
+
+	local TextBox = Instance.new("TextBox")
+	TextBox.Size = UDim2.new(1, -20, 0, 30)
+	TextBox.Position = UDim2.new(0, 10, 0, 10)
+	TextBox.BackgroundColor3 = Color3.new(0.1, 0.1, 0.1)
+	TextBox.BorderColor3 = Color3.new(0, 1, 0)
+	TextBox.TextColor3 = Color3.new(0, 1, 0)
+	TextBox.PlaceholderText = "Enter player name..."
+	TextBox.Text = ""
+	TextBox.Parent = Frame
+
+	local Button = Instance.new("TextButton")
+	Button.Size = UDim2.new(1, -20, 0, 30)
+	Button.Position = UDim2.new(0, 10, 0, 60)
+	Button.BackgroundColor3 = Color3.new(0, 0.5, 0)
+	Button.BorderColor3 = Color3.new(0, 1, 0)
+	Button.TextColor3 = Color3.new(1, 1, 1)
+	Button.Text = "Fling Player"
+	Button.Parent = Frame
+
+	-- Function to find player by name or display name
+	local function findPlayer(name)
+		name = name:lower()
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player.Name:lower():find(name) or (player.DisplayName and player.DisplayName:lower():find(name)) then
+				return player
+			end
+		end
+		return nil
+	end
+
+	-- Function to get unanchored parts
+	local function getUnanchoredParts()
+		local parts = {}
+		for _, v in ipairs(workspace:GetDescendants()) do
+			if v:IsA("BasePart") and not v.Anchored then
+				local isPlayerPart = false
+				for _, player in ipairs(Players:GetPlayers()) do
+					if player.Character and v:IsDescendantOf(player.Character) then
+						isPlayerPart = true
+						break
+					end
+				end
+				if not isPlayerPart and (not LocalPlayer.Character or not v:IsDescendantOf(LocalPlayer.Character)) then
+					table.insert(parts, v)
+				end
+			end
+		end
+		return parts
+	end
+
+	local originalPositions = {}
+
+	local function flingPlayer(targetPlayer)
+		local character = targetPlayer.Character
+		if not character then return end
+
+		local unanchoredParts = getUnanchoredParts()
+		local primaryPart = character.PrimaryPart or character:FindFirstChild("HumanoidRootPart")
+		if not primaryPart then return end
+
+		for _, part in ipairs(unanchoredParts) do
+			if not originalPositions[part] then
+				originalPositions[part] = part.Position
+			end
+			part.Velocity = Vector3.new(5700, 3478.756, 0)
+			part.RotVelocity = Vector3.new(5700, 3478.756, 0)
+			part.Position = primaryPart.Position
+		end
+	end
+
+	local isFlingActive = false
+	local flingLoop
+
+	Button.MouseButton1Click:Connect(function()
+		local targetPlayer = findPlayer(TextBox.Text)
+		if targetPlayer then
+			if not isFlingActive then
+				isFlingActive = true
+				Button.Text = "Stop Flinging"
+				Button.BackgroundColor3 = Color3.new(0.5, 0, 0)
+
+				flingLoop = RunService.Heartbeat:Connect(function()
+					flingPlayer(targetPlayer)
+				end)
+			else
+				isFlingActive = false
+				Button.Text = "Fling Player"
+				Button.BackgroundColor3 = Color3.new(0, 0.5, 0)
+
+				if flingLoop then
+					flingLoop:Disconnect()
+					flingLoop = nil
+				end
+
+				for part, originalPosition in pairs(originalPositions) do
+					if part and part.Parent then
+						part.Velocity = Vector3.new(0, 0, 0)
+						part.RotVelocity = Vector3.new(0, 0, 0)
+						part.Position = originalPosition
+					end
+				end
+				originalPositions = {}
+			end
+		else
+			print("Player not found")
+		end
+	end)
+
+	-- Make GUI draggable
+	local dragging, dragInput, dragStart, startPos
+	local function update(input)
+		local delta = input.Position - dragStart
+		Frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	end
+
+	Frame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = Frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	Frame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			update(input)
+		end
+	end)
+end
+
 
 -- ============================================================
 -- KONFIGURASI MUSIK & SFX (ISI ASSET ID KAMU DI SINI)
@@ -13387,6 +13642,589 @@ local function openDexExplorer()
 	SXState.dexOverlay.Visible = true; renderDexList(); renderDexProperties()
 end
 
+-- ============================================================
+-- LOCAL / SERVER BUILDER MODULE (RESTORED FROM V31)
+-- ============================================================
+local findServerBuildObject = _findServerBuildObject
+
+local function updateBuilderStatus()
+	if not SXState.builderStatus then return end
+	local selectedName = SXState.selectedBuildPart and SXState.selectedBuildPart.Parent and SXState.selectedBuildPart.Name or "NO OBJECT SELECTED"
+	SXState.builderStatus.Text = (serverSyncEnabled and "SERVER SYNC" or "LOCAL ONLY") .. "  /  " .. SXState.buildEditMode .. "  /  " .. selectedName
+end
+
+local function clearBuildSelection()
+	SXState.selectedBuildPart = nil
+	if SXState.buildSelectionBox then
+		pcall(function() SXState.buildSelectionBox:Destroy() end)
+		SXState.buildSelectionBox = nil
+	end
+	updateBuilderStatus()
+	if SXState.refreshBuildGizmo then SXState.refreshBuildGizmo() end
+end
+
+local function isBuildablePart(part)
+	return typeof(part) == "Instance"
+		and part:IsA("BasePart")
+		and part.Parent ~= nil
+		and part:IsDescendantOf(Workspace)
+		and not isCharacterPart(part)
+end
+
+local function selectBuildPart(part)
+	if not isBuildablePart(part) then
+		clearBuildSelection()
+		notify("SELECT A MAP PART, MESHPART, OR UNION.", "error")
+		return false
+	end
+	if SXState.selectedBuildPart == part and SXState.buildSelectionBox and SXState.buildSelectionBox.Parent then
+		updateBuilderStatus()
+		return true
+	end
+	SXState.selectedBuildPart = part
+	if SXState.buildSelectionBox then
+		pcall(function() SXState.buildSelectionBox:Destroy() end)
+	end
+	local selectionBox = Instance.new("SelectionBox")
+	selectionBox.Name = "SECTOR_X_LOCAL_SELECTION"
+	selectionBox.Adornee = part
+	selectionBox.LineThickness = 0.04
+	selectionBox.SurfaceTransparency = 1
+	selectionBox.Color3 = COLORS.accent
+	selectionBox.Parent = Workspace
+	SXState.buildSelectionBox = selectionBox
+	updateBuilderStatus()
+	if SXState.refreshBuildGizmo then SXState.refreshBuildGizmo() end
+	notify("SELECTED: " .. part.Name, "success")
+	return true
+end
+
+local function selectBuildPartFromMouse()
+	local cameraNow = Workspace.CurrentCamera
+	if not cameraNow then return end
+	local mousePosition = UserInputService:GetMouseLocation()
+	local unitRay = cameraNow:ScreenPointToRay(mousePosition.X, mousePosition.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {LocalPlayer.Character}
+	params.IgnoreWater = true
+	params.RespectCanCollide = false
+	local result = Workspace:Raycast(unitRay.Origin, unitRay.Direction * 2048, params)
+	if result and result.Instance and result.Instance:IsA("BasePart") then
+		selectBuildPart(result.Instance)
+	else
+		clearBuildSelection()
+	end
+end
+
+local function pushBuildHistory(entry)
+	table.insert(SXState.buildUndoHistory, entry)
+	if #SXState.buildUndoHistory > SXState.buildHistoryLimit then
+		table.remove(SXState.buildUndoHistory, 1)
+	end
+	table.clear(SXState.buildRedoHistory)
+end
+
+local function getBuildAxisVector(axis)
+	if axis == "Y" then return Vector3.new(0, 1, 0) end
+	if axis == "Z" then return Vector3.new(0, 0, 1) end
+	return Vector3.new(1, 0, 0)
+end
+
+local function transformSelectedPart(direction, axisOverride)
+	local part = SXState.selectedBuildPart
+	if not isBuildablePart(part) then
+		clearBuildSelection()
+		notify("SELECT AN OBJECT FIRST.", "error")
+		return
+	end
+	local beforeCFrame = part.CFrame
+	local beforeSize = part.Size
+	local beforeAnchored = part.Anchored
+	local axis = axisOverride or SXState.buildAxis
+	local axisVector = getBuildAxisVector(axis)
+	local step = SXState.buildStepValues[SXState.buildStepIndex]
+	local ok, err = pcall(function()
+		if SXState.buildEditMode == "MOVE" then
+			part.CFrame = part.CFrame + axisVector * step * direction
+		elseif SXState.buildEditMode == "ROTATE" then
+			part.CFrame = part.CFrame * CFrame.fromAxisAngle(axisVector, math.rad(SXState.buildRotationStep * direction))
+		else
+			local delta = axisVector * step * direction
+			part.Size = Vector3.new(
+				math.clamp(part.Size.X + delta.X, 0.2, 512),
+				math.clamp(part.Size.Y + delta.Y, 0.2, 512),
+				math.clamp(part.Size.Z + delta.Z, 0.2, 512)
+			)
+		end
+	end)
+	if not ok then
+		notify("TRANSFORM FAILED: " .. tostring(err), "error")
+		return
+	end
+	if serverSyncEnabled then
+		local synced, reason = serverBuildRequest("TRANSFORM", {
+			part = part, cframe = part.CFrame, size = part.Size, anchored = part.Anchored,
+		})
+		if not synced then
+			pcall(function() part.CFrame = beforeCFrame; part.Size = beforeSize; part.Anchored = beforeAnchored end)
+			notify("SERVER REJECTED TRANSFORM: " .. tostring(reason), "error")
+			return
+		end
+	end
+	pushBuildHistory({
+		kind = "transform", part = part,
+		beforeCFrame = beforeCFrame, beforeSize = beforeSize, beforeAnchored = beforeAnchored,
+		afterCFrame = part.CFrame, afterSize = part.Size, afterAnchored = part.Anchored,
+		serverSynced = serverSyncEnabled,
+	})
+	updateBuilderStatus()
+end
+
+local function duplicateSelectedPart()
+	local part = SXState.selectedBuildPart
+	if not isBuildablePart(part) then notify("SELECT AN OBJECT FIRST.", "error"); return end
+	local clone, serverObjectId
+	if serverSyncEnabled then
+		local synced, result = serverBuildRequest("DUPLICATE", {
+			part = part, offset = Vector3.new(SXState.buildStepValues[SXState.buildStepIndex] * 2, 0, 0),
+		})
+		if not synced or type(result) ~= "string" then
+			notify("SERVER DUPLICATE FAILED: " .. tostring(result), "error"); return
+		end
+		serverObjectId = result
+		clone = findServerBuildObject(serverObjectId, 3)
+	else
+		local oldArchivable = part.Archivable
+		local ok = pcall(function() part.Archivable = true; clone = part:Clone() end)
+		pcall(function() part.Archivable = oldArchivable end)
+		if not ok or not clone then notify("THIS OBJECT CANNOT BE DUPLICATED.", "error"); return end
+		for _, d in ipairs(clone:GetDescendants()) do
+			if d:IsA("BaseScript") or d:IsA("ModuleScript") or d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("BindableEvent") or d:IsA("BindableFunction") then
+				d:Destroy()
+			end
+		end
+		clone.Name = part.Name .. "_SECTOR_COPY"
+		clone.CFrame = part.CFrame + Vector3.new(SXState.buildStepValues[SXState.buildStepIndex] * 2, 0, 0)
+		clone.Parent = part.Parent
+	end
+	if not clone and not serverSyncEnabled then notify("DUPLICATE FAILED.", "error"); return end
+	pushBuildHistory({
+		kind = "create", part = clone, parent = part.Parent,
+		afterCFrame = clone and clone.CFrame or nil, afterSize = clone and clone.Size or nil,
+		afterAnchored = clone and clone.Anchored or nil, serverId = serverObjectId, serverSynced = serverSyncEnabled,
+	})
+	if clone then selectBuildPart(clone) end
+	notify(serverSyncEnabled and "SERVER COPY CREATED." or "LOCAL COPY CREATED.", "success")
+end
+
+local function deleteSelectedPart()
+	local part = SXState.selectedBuildPart
+	if not isBuildablePart(part) then notify("SELECT AN OBJECT FIRST.", "error"); return end
+	local parent, cframe, size, anchored = part.Parent, part.CFrame, part.Size, part.Anchored
+	local serverId
+	if serverSyncEnabled then
+		local synced, result = serverBuildRequest("HIDE", {part = part})
+		if not synced then notify("SERVER DELETE FAILED: " .. tostring(result), "error"); return end
+		serverId = result
+	else
+		local ok = pcall(function() part.Parent = nil end)
+		if not ok then notify("OBJECT CANNOT BE REMOVED LOCALLY.", "error"); return end
+	end
+	pushBuildHistory({
+		kind = "delete", part = part, parent = parent, cframe = cframe, size = size,
+		anchored = anchored, serverId = serverId, serverSynced = serverSyncEnabled,
+	})
+	clearBuildSelection()
+	notify(serverSyncEnabled and "OBJECT REMOVED ON SERVER." or "OBJECT REMOVED LOCALLY.", "success")
+end
+
+local function setSelectedAnchor(value)
+	local part = SXState.selectedBuildPart
+	if not isBuildablePart(part) then notify("SELECT AN OBJECT FIRST.", "error"); return end
+	local before = part.Anchored
+	if before == value then notify(value and "ALREADY ANCHORED." or "ALREADY UNANCHORED."); return end
+	local ok = pcall(function() part.Anchored = value end)
+	if not ok then notify("ANCHOR STATE COULD NOT BE CHANGED.", "error"); return end
+	if serverSyncEnabled then
+		local synced, reason = serverBuildRequest("ANCHOR", {part = part, anchored = value})
+		if not synced then pcall(function() part.Anchored = before end); notify("SERVER REJECTED ANCHOR: " .. tostring(reason), "error"); return end
+	end
+	pushBuildHistory({kind = "anchor", part = part, beforeAnchored = before, afterAnchored = part.Anchored, serverSynced = serverSyncEnabled})
+	updateBuilderStatus()
+	notify(part.Anchored and "OBJECT ANCHORED." or "OBJECT UNANCHORED.", "success")
+end
+
+local function applyBuildHistory(entry, redo)
+	local part = entry.part
+	if entry.serverSynced and serverSyncEnabled then
+		local synced, result
+		if entry.kind == "transform" then
+			synced, result = serverBuildRequest("TRANSFORM", {
+				part = part,
+				cframe = redo and entry.afterCFrame or entry.beforeCFrame,
+				size = redo and entry.afterSize or entry.beforeSize,
+				anchored = redo and entry.afterAnchored or entry.beforeAnchored,
+			})
+		elseif entry.kind == "anchor" then
+			synced, result = serverBuildRequest("ANCHOR", {part = part, anchored = redo and entry.afterAnchored or entry.beforeAnchored})
+		elseif entry.kind == "create" or entry.kind == "delete" then
+			local shouldRestore = (entry.kind == "create" and redo) or (entry.kind == "delete" and not redo)
+			if shouldRestore then
+				synced, result = serverBuildRequest("RESTORE", {id = entry.serverId})
+				if synced then entry.part = findServerBuildObject(result, 3) end
+			else
+				synced, result = serverBuildRequest("HIDE_BY_ID", {id = entry.serverId})
+			end
+		end
+		if not synced then notify("SERVER HISTORY FAILED: " .. tostring(result), "error"); return false end
+		return true
+	end
+	if not part then return false end
+	local ok = pcall(function()
+		if entry.kind == "transform" and part.Parent then
+			part.CFrame = redo and entry.afterCFrame or entry.beforeCFrame
+			part.Size = redo and entry.afterSize or entry.beforeSize
+			part.Anchored = redo and entry.afterAnchored or entry.beforeAnchored
+		elseif entry.kind == "anchor" and part.Parent then
+			part.Anchored = redo and entry.afterAnchored or entry.beforeAnchored
+		elseif entry.kind == "create" then
+			if redo and entry.parent then part.Parent = entry.parent; part.CFrame = entry.afterCFrame; part.Size = entry.afterSize; part.Anchored = entry.afterAnchored else part.Parent = nil end
+		elseif entry.kind == "delete" then
+			if redo then part.Parent = nil elseif entry.parent then part.Parent = entry.parent; part.CFrame = entry.cframe; part.Size = entry.size; part.Anchored = entry.anchored end
+		end
+	end)
+	if not ok then notify("HISTORY ACTION FAILED.", "error"); return false end
+	return true
+end
+
+local function undoBuildAction()
+	local entry = SXState.buildUndoHistory[#SXState.buildUndoHistory]
+	if not entry then notify("NOTHING TO UNDO."); return end
+	if not applyBuildHistory(entry, false) then return end
+	table.remove(SXState.buildUndoHistory); table.insert(SXState.buildRedoHistory, entry)
+	if entry.kind == "create" then clearBuildSelection() elseif entry.part and entry.part.Parent then selectBuildPart(entry.part) end
+	updateBuilderStatus(); notify("UNDO COMPLETE.", "success")
+end
+
+local function redoBuildAction()
+	local entry = SXState.buildRedoHistory[#SXState.buildRedoHistory]
+	if not entry then notify("NOTHING TO REDO."); return end
+	if not applyBuildHistory(entry, true) then return end
+	table.remove(SXState.buildRedoHistory); table.insert(SXState.buildUndoHistory, entry)
+	if entry.kind == "delete" then clearBuildSelection() elseif entry.part and entry.part.Parent then selectBuildPart(entry.part) end
+	updateBuilderStatus(); notify("REDO COMPLETE.", "success")
+end
+
+local function setBuildMode(mode)
+	SXState.buildEditMode = mode; updateBuilderStatus()
+	if SXState.updateBuilderButtonStates then SXState.updateBuilderButtonStates() end
+	if SXState.refreshBuildGizmo then SXState.refreshBuildGizmo() end
+	notify("MODE: " .. mode, "success")
+end
+
+local function setBuildAxis(axis)
+	SXState.buildAxis = axis; updateBuilderStatus()
+	if SXState.updateBuilderButtonStates then SXState.updateBuilderButtonStates() end
+	if SXState.refreshBuildGizmo then SXState.refreshBuildGizmo() end
+	notify("AXIS: " .. axis, "success")
+end
+
+local function cycleBuildStep()
+	SXState.buildStepIndex = SXState.buildStepIndex % #SXState.buildStepValues + 1
+	updateBuilderStatus(); notify("GRID: " .. tostring(SXState.buildStepValues[SXState.buildStepIndex]) .. " STUDS.", "success")
+end
+
+local function finishBuildHandleDrag()
+	local snapshot = SXState.buildHandleDragSnapshot
+	SXState.buildHandleDragSnapshot = nil; SXState.buildHandleDragging = false
+	if not snapshot or not snapshot.part or not snapshot.part.Parent then return end
+	local part = snapshot.part
+	if part.CFrame ~= snapshot.beforeCFrame or part.Size ~= snapshot.beforeSize then
+		if serverSyncEnabled then
+			local synced, reason = serverBuildRequest("TRANSFORM", {part = part, cframe = part.CFrame, size = part.Size, anchored = part.Anchored})
+			if not synced then
+				pcall(function() part.CFrame = snapshot.beforeCFrame; part.Size = snapshot.beforeSize; part.Anchored = snapshot.beforeAnchored end)
+				notify("SERVER REJECTED GIZMO CHANGE: " .. tostring(reason), "error"); return
+			end
+		end
+		pushBuildHistory({
+			kind = "transform", part = part,
+			beforeCFrame = snapshot.beforeCFrame, beforeSize = snapshot.beforeSize, beforeAnchored = snapshot.beforeAnchored,
+			afterCFrame = part.CFrame, afterSize = part.Size, afterAnchored = part.Anchored, serverSynced = serverSyncEnabled,
+		})
+		updateBuilderStatus()
+	end
+end
+
+local function createBuildGizmos()
+	if not SXState.buildMoveResizeHandles then
+		local ok, handles = pcall(Instance.new, "Handles")
+		if ok and handles then
+			SXState.buildMoveResizeHandles = handles
+			handles.Name = "SECTOR_X_MOVE_RESIZE_GIZMO"; handles.Color3 = COLORS.accent; handles.Visible = false; handles.Parent = PlayerGui
+			handles.MouseButton1Down:Connect(function(face)
+				local part = SXState.selectedBuildPart
+				if not SXState.buildModeEnabled or not isBuildablePart(part) or SXState.buildEditMode == "ROTATE" then return end
+				SXState.buildHandleDragSnapshot = {part = part, mode = SXState.buildEditMode, face = face, beforeCFrame = part.CFrame, beforeSize = part.Size, beforeAnchored = part.Anchored}
+				SXState.buildHandleDragging = true
+			end)
+			handles.MouseDrag:Connect(function(face, distance)
+				local snapshot = SXState.buildHandleDragSnapshot
+				if not snapshot or not SXState.buildHandleDragging then return end
+				local part = snapshot.part
+				if not isBuildablePart(part) then finishBuildHandleDrag(); return end
+				local localNormal = Vector3.FromNormalId(face)
+				local worldNormal = snapshot.beforeCFrame:VectorToWorldSpace(localNormal)
+				local axisMask = Vector3.new(math.abs(localNormal.X), math.abs(localNormal.Y), math.abs(localNormal.Z))
+				local step = SXState.buildStepValues[SXState.buildStepIndex]
+				local snappedDistance = math.round(distance / step) * step
+				if snapshot.mode == "MOVE" then
+					part.CFrame = snapshot.beforeCFrame + worldNormal * snappedDistance
+				elseif snapshot.mode == "RESIZE" then
+					local s = snapshot.beforeSize
+					local t = Vector3.new(
+						axisMask.X > 0 and math.clamp(s.X + snappedDistance, 0.2, 512) or s.X,
+						axisMask.Y > 0 and math.clamp(s.Y + snappedDistance, 0.2, 512) or s.Y,
+						axisMask.Z > 0 and math.clamp(s.Z + snappedDistance, 0.2, 512) or s.Z
+					)
+					part.Size = t; part.CFrame = snapshot.beforeCFrame + worldNormal * ((t - s):Dot(axisMask) * 0.5)
+				end
+			end)
+			handles.MouseButton1Up:Connect(finishBuildHandleDrag)
+		end
+	end
+	if not SXState.buildRotateHandles then
+		local ok, handles = pcall(Instance.new, "ArcHandles")
+		if ok and handles then
+			SXState.buildRotateHandles = handles
+			handles.Name = "SECTOR_X_ROTATE_GIZMO"; handles.Color3 = COLORS.accent; handles.Visible = false; handles.Parent = PlayerGui
+			handles.MouseButton1Down:Connect(function(axis)
+				local part = SXState.selectedBuildPart
+				if not SXState.buildModeEnabled or not isBuildablePart(part) or SXState.buildEditMode ~= "ROTATE" then return end
+				SXState.buildHandleDragSnapshot = {part = part, mode = "ROTATE", axis = axis, beforeCFrame = part.CFrame, beforeSize = part.Size, beforeAnchored = part.Anchored}
+				SXState.buildHandleDragging = true
+			end)
+			handles.MouseDrag:Connect(function(axis, relativeAngle)
+				local snapshot = SXState.buildHandleDragSnapshot
+				if not snapshot or not SXState.buildHandleDragging or not snapshot.part or not snapshot.part.Parent then return end
+				local axisVector = axis == Enum.Axis.X and Vector3.xAxis or axis == Enum.Axis.Y and Vector3.yAxis or Vector3.zAxis
+				local snappedDegrees = math.round(math.deg(relativeAngle) / SXState.buildRotationStep) * SXState.buildRotationStep
+				snapshot.part.CFrame = snapshot.beforeCFrame * CFrame.fromAxisAngle(axisVector, math.rad(snappedDegrees))
+			end)
+			handles.MouseButton1Up:Connect(finishBuildHandleDrag)
+		end
+	end
+end
+
+SXState.refreshBuildGizmo = function()
+	createBuildGizmos()
+	local part = SXState.buildModeEnabled and isBuildablePart(SXState.selectedBuildPart) and SXState.selectedBuildPart or nil
+	if SXState.buildMoveResizeHandles then
+		SXState.buildMoveResizeHandles.Adornee = part
+		SXState.buildMoveResizeHandles.Style = SXState.buildEditMode == "RESIZE" and Enum.HandlesStyle.Resize or Enum.HandlesStyle.Movement
+		SXState.buildMoveResizeHandles.Faces = Faces.new(
+			Enum.NormalId.Left, Enum.NormalId.Right,
+			Enum.NormalId.Bottom, Enum.NormalId.Top,
+			Enum.NormalId.Front, Enum.NormalId.Back
+		)
+		SXState.buildMoveResizeHandles.Visible = part ~= nil and SXState.buildEditMode ~= "ROTATE"
+	end
+	if SXState.buildRotateHandles then
+		SXState.buildRotateHandles.Adornee = part
+		SXState.buildRotateHandles.Visible = part ~= nil and SXState.buildEditMode == "ROTATE"
+	end
+end
+
+local function getPlayerControls()
+	local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+	local pm = ps and ps:FindFirstChild("PlayerModule")
+	if not pm then return nil end
+	local ok, mod = pcall(require, pm)
+	if not ok or type(mod) ~= "table" then return nil end
+	local okC, ctrl = pcall(function() return mod:GetControls() end)
+	return okC and ctrl or nil
+end
+
+local function startBuildFreecam()
+	local cameraNow = Workspace.CurrentCamera
+	if not cameraNow then return false end
+	if SXState.freecamConnection then SXState.freecamConnection:Disconnect(); SXState.freecamConnection = nil end
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local controls = getPlayerControls()
+	SXState.freecamSavedState = {
+		camera = cameraNow, cameraType = cameraNow.CameraType, cameraSubject = cameraNow.CameraSubject,
+		cameraCFrame = cameraNow.CFrame, fieldOfView = cameraNow.FieldOfView,
+		mouseBehavior = UserInputService.MouseBehavior, mouseIconEnabled = UserInputService.MouseIconEnabled,
+		controls = controls, humanoid = humanoid,
+		walkSpeed = humanoid and humanoid.WalkSpeed, jumpPower = humanoid and humanoid.JumpPower,
+		jumpHeight = humanoid and humanoid.JumpHeight, autoRotate = humanoid and humanoid.AutoRotate,
+		root = root, rootAnchored = root and root.Anchored,
+		rootLinearVelocity = root and root.AssemblyLinearVelocity, rootAngularVelocity = root and root.AssemblyAngularVelocity,
+	}
+	local ok = pcall(function()
+		if controls then controls:Disable() end
+		if humanoid then humanoid.WalkSpeed = 0; humanoid.JumpPower = 0; humanoid.JumpHeight = 0; humanoid.AutoRotate = false; humanoid.Jump = false end
+		if root then root.AssemblyLinearVelocity = Vector3.zero; root.AssemblyAngularVelocity = Vector3.zero; root.Anchored = true end
+		cameraNow.CameraType = Enum.CameraType.Scriptable; cameraNow.CameraSubject = nil
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default; UserInputService.MouseIconEnabled = true
+	end)
+	if not ok then if SXState.stopBuildFreecam then SXState.stopBuildFreecam() end; return false end
+	SXState.freecamRightMouseDown = false
+	local look = cameraNow.CFrame.LookVector
+	local yaw = math.atan2(-look.X, -look.Z)
+	local pitch = math.asin(math.clamp(look.Y, -1, 1))
+	SXState.freecamConnection = RunService.RenderStepped:Connect(function(dt)
+		if not alive or not SXState.buildModeEnabled then return end
+		local cam = Workspace.CurrentCamera
+		if not cam then return end
+		if SXState.freecamRightMouseDown then
+			local delta = UserInputService:GetMouseDelta()
+			yaw -= delta.X * 0.0022; pitch = math.clamp(pitch - delta.Y * 0.0022, -1.48, 1.48)
+			cam.CFrame = CFrame.new(cam.CFrame.Position) * CFrame.fromOrientation(pitch, yaw, 0)
+		end
+		local cf, move = cam.CFrame, Vector3.zero
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cf.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cf.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cf.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cf.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move += Vector3.yAxis end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move -= Vector3.yAxis end
+		if move.Magnitude > 0 then
+			local speed = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and SXState.freecamMoveSpeed * 2 or SXState.freecamMoveSpeed
+			cam.CFrame = cam.CFrame + move.Unit * speed * math.min(math.max(dt, 0), 1 / 20)
+		end
+	end)
+	return true
+end
+
+SXState.stopBuildFreecam = function()
+	if SXState.freecamConnection then pcall(function() SXState.freecamConnection:Disconnect() end); SXState.freecamConnection = nil end
+	SXState.freecamRightMouseDown = false
+	local saved = SXState.freecamSavedState; SXState.freecamSavedState = nil
+	if saved then
+		if saved.root and saved.root.Parent then
+			pcall(function() saved.root.Anchored = saved.rootAnchored == true end)
+			pcall(function() saved.root.AssemblyLinearVelocity = saved.rootLinearVelocity or Vector3.zero end)
+			pcall(function() saved.root.AssemblyAngularVelocity = saved.rootAngularVelocity or Vector3.zero end)
+		end
+		if saved.humanoid and saved.humanoid.Parent then
+			pcall(function() saved.humanoid.WalkSpeed = saved.walkSpeed or 16; saved.humanoid.JumpPower = saved.jumpPower or 50; saved.humanoid.JumpHeight = saved.jumpHeight or 7.2; saved.humanoid.AutoRotate = saved.autoRotate ~= false; saved.humanoid.Jump = false end)
+		end
+		if saved.controls then pcall(function() saved.controls:Enable() end) end
+		local cam = Workspace.CurrentCamera or saved.camera
+		if cam and cam.Parent then
+			pcall(function() cam.CameraType = saved.cameraType end)
+			local subject = (saved.cameraSubject and saved.cameraSubject.Parent) and saved.cameraSubject or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid"))
+			if subject then pcall(function() cam.CameraSubject = subject end) end
+			pcall(function() cam.CFrame = saved.cameraCFrame; cam.FieldOfView = saved.fieldOfView end)
+		end
+		pcall(function() UserInputService.MouseBehavior = saved.mouseBehavior or Enum.MouseBehavior.Default; UserInputService.MouseIconEnabled = saved.mouseIconEnabled ~= false end)
+	else
+		pcall(function() UserInputService.MouseBehavior = Enum.MouseBehavior.Default; UserInputService.MouseIconEnabled = true end)
+	end
+end
+
+local function makeBuilderButton(parent, label, width, callback)
+	local button = new("TextButton", {
+		Size = UDim2.fromOffset(width or 72, 32), BackgroundColor3 = COLORS.buttonBase, BackgroundTransparency = 0.25,
+		Text = label, TextColor3 = COLORS.text, TextSize = 11, Font = Enum.Font.GothamBold, AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 511,
+	}, parent)
+	corner(button, 7); stroke(button, "borderSoft", 1, 0.30); addStaticButtonSheen(button)
+	if label == "MOVE" or label == "ROTATE" or label == "RESIZE" then SXState.builderModeButtons[label] = button
+	elseif label == "AXIS X" then SXState.builderAxisButtons.X = button
+	elseif label == "AXIS Y" then SXState.builderAxisButtons.Y = button
+	elseif label == "AXIS Z" then SXState.builderAxisButtons.Z = button end
+	bindClick(button, callback)
+	return button
+end
+
+SXState.builderToolbar = new("Frame", {
+	Name = "SECTOR_X_BUILDER_TOOLBAR", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromScale(0.5, 0.985),
+	Size = UDim2.fromScale(isSmall and 0.97 or 0.92, isSmall and 0.26 or 0.19),
+	BackgroundColor3 = COLORS.panel, BackgroundTransparency = 0.08, BorderSizePixel = 0, Visible = false, ZIndex = 505,
+}, ScreenGui)
+bindTheme(SXState.builderToolbar, "BackgroundColor3", "panel")
+corner(SXState.builderToolbar, 10); stroke(SXState.builderToolbar, "border", 1.2, 0.12)
+
+SXState.builderStatus = textLabel(SXState.builderToolbar, (serverSyncEnabled and "SERVER SYNC / NO OBJECT SELECTED" or "LOCAL ONLY / NO OBJECT SELECTED"), UDim2.fromScale(0.025, 0.04), UDim2.fromScale(0.72, 0.20), 12, "text", Enum.Font.GothamBold)
+SXState.builderStatus.ZIndex = 511
+
+local builderExitButton = makeBuilderButton(SXState.builderToolbar, "EXIT BUILDER", 112, function()
+	if SXState.toggleLocalBuilder then SXState.toggleLocalBuilder() end
+end)
+builderExitButton.AnchorPoint = Vector2.new(1, 0); builderExitButton.Position = UDim2.fromScale(0.975, 0.04); builderExitButton.Size = UDim2.new(0, 112, 0, 28)
+
+local builderModeRow = new("ScrollingFrame", {
+	Position = UDim2.fromScale(0.02, 0.28), Size = UDim2.fromScale(0.96, 0.29), BackgroundTransparency = 1, BorderSizePixel = 0,
+	ScrollBarThickness = 0, ScrollingDirection = Enum.ScrollingDirection.X, AutomaticCanvasSize = Enum.AutomaticSize.X,
+	CanvasSize = UDim2.new(0, 0, 0, 0), ClipsDescendants = true, Active = true, ZIndex = 510,
+}, SXState.builderToolbar)
+new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, builderModeRow)
+makeBuilderButton(builderModeRow, "MOVE", 76, function() setBuildMode("MOVE") end)
+makeBuilderButton(builderModeRow, "ROTATE", 76, function() setBuildMode("ROTATE") end)
+makeBuilderButton(builderModeRow, "RESIZE", 76, function() setBuildMode("RESIZE") end)
+makeBuilderButton(builderModeRow, "GRID", 68, function() cycleBuildStep() end)
+
+local builderActionRow = new("ScrollingFrame", {
+	Position = UDim2.fromScale(0.02, 0.62), Size = UDim2.fromScale(0.96, 0.30), BackgroundTransparency = 1, BorderSizePixel = 0,
+	ScrollBarThickness = 0, ScrollingDirection = Enum.ScrollingDirection.X, AutomaticCanvasSize = Enum.AutomaticSize.X,
+	CanvasSize = UDim2.new(0, 0, 0, 0), ClipsDescendants = true, Active = true, ZIndex = 510,
+}, SXState.builderToolbar)
+new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder}, builderActionRow)
+makeBuilderButton(builderActionRow, "← X", 52, function() transformSelectedPart(-1, "X") end)
+makeBuilderButton(builderActionRow, "X →", 52, function() transformSelectedPart(1, "X") end)
+makeBuilderButton(builderActionRow, "↓ Y", 52, function() transformSelectedPart(-1, "Y") end)
+makeBuilderButton(builderActionRow, "Y ↑", 52, function() transformSelectedPart(1, "Y") end)
+makeBuilderButton(builderActionRow, "← Z", 52, function() transformSelectedPart(-1, "Z") end)
+makeBuilderButton(builderActionRow, "Z →", 52, function() transformSelectedPart(1, "Z") end)
+makeBuilderButton(builderActionRow, "ANCHOR", 74, function() setSelectedAnchor(true) end)
+makeBuilderButton(builderActionRow, "UNANCHOR", 86, function() setSelectedAnchor(false) end)
+makeBuilderButton(builderActionRow, "DUPLICATE", 86, function() duplicateSelectedPart() end)
+makeBuilderButton(builderActionRow, "DELETE", 68, function() deleteSelectedPart() end)
+makeBuilderButton(builderActionRow, "UNDO", 62, function() undoBuildAction() end)
+makeBuilderButton(builderActionRow, "REDO", 62, function() redoBuildAction() end)
+
+SXState.updateBuilderButtonStates = function()
+	for mode, b in pairs(SXState.builderModeButtons) do
+		local sel = mode == SXState.buildEditMode
+		b.BackgroundColor3 = sel and COLORS.buttonActive or COLORS.buttonBase; b.TextColor3 = sel and COLORS.text or COLORS.muted
+	end
+	for axis, b in pairs(SXState.builderAxisButtons) do
+		local sel = axis == SXState.buildAxis
+		b.BackgroundColor3 = sel and COLORS.buttonActive or COLORS.buttonBase; b.TextColor3 = sel and COLORS.text or COLORS.muted
+	end
+end
+SXState.updateBuilderButtonStates()
+
+SXState.toggleLocalBuilder = function()
+	if SXState.buildModeEnabled then
+		SXState.buildModeEnabled = false; SXState.buildHandleDragSnapshot = nil; SXState.buildHandleDragging = false
+		clearBuildSelection()
+		if SXState.builderToolbar then SXState.builderToolbar.Visible = false end
+		if SXState.buildMoveResizeHandles then SXState.buildMoveResizeHandles.Visible = false; SXState.buildMoveResizeHandles.Adornee = nil end
+		if SXState.buildRotateHandles then SXState.buildRotateHandles.Visible = false; SXState.buildRotateHandles.Adornee = nil end
+		SXState.stopBuildFreecam()
+		notify("LOCAL BUILDER DISABLED.", "success")
+		if setWindowVisible then task.spawn(function() while alive and windowTransitioning do task.wait() end; if alive then setWindowVisible(true) end end) end
+	else
+		if SXState.flyActive then stopFlyInternal(true) end
+		SXState.buildModeEnabled = true
+		if SXState.builderToolbar then SXState.builderToolbar.Visible = true end
+		if reopenButton then reopenButton.Visible = false end
+		if not startBuildFreecam() then
+			SXState.buildModeEnabled = false
+			if SXState.builderToolbar then SXState.builderToolbar.Visible = false end
+			notify("FREECAM COULD NOT START.", "error"); return
+		end
+		if setWindowVisible then setWindowVisible(false) end
+		SXState.refreshBuildGizmo(); updateBuilderStatus()
+		notify(serverSyncEnabled and "SERVER BUILDER ACTIVE." or "LOCAL BUILDER ACTIVE (HOTKEY: T).", "success")
+	end
+end
+
 -- WINDOW CONTROLS & NAVIGATION
 local function setWindowSize(multiplier)
 	local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
@@ -13515,6 +14353,21 @@ _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 		}
 	elseif tabName == "EXE" then
 		return {
+			{
+				title = "FLING PLAYER (UNANCHORED)",
+				description = "Buka atau sembunyikan GUI Fling Player menggunakan unanchored parts.",
+				buttonText = "TOGGLE FLING",
+				callback = function()
+					launchFlingGui()
+					notify("FLING PLAYER GUI TOGGLED.", "success")
+				end,
+			},
+			{
+				title = serverSyncEnabled and "SERVER BUILDER" or "LOCAL BUILDER",
+				description = "Editor map (Move, Rotate, Resize, Duplicate, Delete, Undo/Redo & Freecam). Hotkey: T.",
+				buttonText = SXState.buildModeEnabled and "ACTIVE" or "OPEN BUILDER",
+				callback = function() SXState.toggleLocalBuilder() end,
+			},
 			{title = "PLAYER ESP / TRACER", description = (SXState.espEnabled and "STATUS: ACTIVE" or "STATUS: OFF") .. "  •  HOTKEY: F  •  Garis tali & info jarak (studs).", buttonText = SXState.espEnabled and "DISABLE" or "ENABLE", callback = function() SXState.togglePlayerESP() end},
 			{title = "DEX EXPLORER", description = "Buka atau sembunyikan Dex Explorer V2.0.0 (Explorer, Properties, Script Viewer).", buttonText = "TOGGLE DEX", callback = function() launchDexV2(); notify("DEX EXPLORER V2 TOGGLED.", "success") end},
 			{title = "TEXTCHATSERVICE SECURITY AUDIT", description = "Audit ChatVersion, RBXGeneral, Legacy Chat, & Custom Chat Remotes.", buttonText = "RUN AUDIT", callback = function() openChatSecScanner() end},
@@ -13625,6 +14478,76 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	if input.KeyCode == Enum.KeyCode.Down then adjustFlySpeed(-10); return end
 end)
 
+local function pointerOverHub(x, y)
+	local ok, objects = pcall(function() return PlayerGui:GetGuiObjectsAtPosition(x, y) end)
+	if not ok then return false end
+	for _, object in ipairs(objects) do
+		if object:IsA("GuiObject") and object.Visible then
+			if object:IsDescendantOf(mainWindow) or (SXState.builderToolbar and object:IsDescendantOf(SXState.builderToolbar)) or object == floatingButton or object == reopenButton then
+				return true
+			end
+			if object.Active or object:IsA("TextButton") or object:IsA("ImageButton") or object:IsA("TextBox") then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+UserInputService.InputChanged:Connect(function(i)
+	if alive and SXState.buildModeEnabled and i.UserInputType == Enum.UserInputType.MouseWheel then
+		SXState.freecamMoveSpeed = math.clamp(SXState.freecamMoveSpeed + i.Position.Z * 4, 8, 180)
+		updateBuilderStatus()
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 and SXState.buildModeEnabled and SXState.buildHandleDragging then
+		finishBuildHandleDrag()
+	elseif i.UserInputType == Enum.UserInputType.MouseButton2 then
+		SXState.freecamRightMouseDown = false
+		if SXState.buildModeEnabled then
+			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			UserInputService.MouseIconEnabled = true
+		end
+	end
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 and SXState.buildModeEnabled then
+		SXState.freecamRightMouseDown = true
+		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+		UserInputService.MouseIconEnabled = false
+		return
+	end
+	if SXState.buildModeEnabled and input.UserInputType == Enum.UserInputType.MouseButton1 then
+		local pos = UserInputService:GetMouseLocation()
+		if not pointerOverHub(pos.X, pos.Y) then selectBuildPartFromMouse() end
+		return
+	end
+	if UserInputService:GetFocusedTextBox() then return end
+	if SXState.buildModeEnabled then
+		local ctrl = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+		if ctrl and input.KeyCode == Enum.KeyCode.D then duplicateSelectedPart(); return
+		elseif ctrl and input.KeyCode == Enum.KeyCode.Z then undoBuildAction(); return
+		elseif ctrl and input.KeyCode == Enum.KeyCode.Y then redoBuildAction(); return
+		elseif input.KeyCode == Enum.KeyCode.T or input.KeyCode == Enum.KeyCode.Escape then SXState.toggleLocalBuilder(); return
+		elseif input.KeyCode == Enum.KeyCode.One then setBuildMode("MOVE"); return
+		elseif input.KeyCode == Enum.KeyCode.Two then setBuildMode("ROTATE"); return
+		elseif input.KeyCode == Enum.KeyCode.Three then setBuildMode("RESIZE"); return
+		elseif input.KeyCode == Enum.KeyCode.X or input.KeyCode == Enum.KeyCode.Y or input.KeyCode == Enum.KeyCode.Z then setBuildAxis(input.KeyCode.Name); return
+		elseif input.KeyCode == Enum.KeyCode.J or input.KeyCode == Enum.KeyCode.Left then transformSelectedPart(-1); return
+		elseif input.KeyCode == Enum.KeyCode.K or input.KeyCode == Enum.KeyCode.Right then transformSelectedPart(1); return
+		elseif input.KeyCode == Enum.KeyCode.Delete or input.KeyCode == Enum.KeyCode.Backspace then deleteSelectedPart(); return
+		elseif input.KeyCode == Enum.KeyCode.Equals or input.KeyCode == Enum.KeyCode.KeypadPlus then cycleBuildStep(); return end
+		return
+	end
+	if not processed and input.KeyCode == Enum.KeyCode.T then
+		SXState.toggleLocalBuilder()
+	end
+end)
+
+
 currentTab = "HOME"; updateNavSelection(); renderPage("HOME")
 
 -- ============================================================
@@ -13675,3 +14598,58 @@ task.spawn(function()
 	end
 	notify("ALDYBEEE SECTOR X siap.", "success")
 end)
+
+-- ============================================================
+-- GLOBAL FONT SWITCHER -> ENUM.FONT.RUBIK (SEMUA MENU)
+-- ============================================================
+local RUBIK_FONT = Enum.Font.Rubik
+
+local function applyRubikToTree(root)
+	if not root then return end
+	local ok, desc = pcall(function()
+		return root:GetDescendants()
+	end)
+	if not ok or type(desc) ~= "table" then return end
+	for _, obj in ipairs(desc) do
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+			pcall(function()
+				obj.Font = RUBIK_FONT
+			end)
+		end
+	end
+end
+
+local function applyRubikGlobal()
+	local lp = Players.LocalPlayer
+	if lp then
+		local pg = lp:FindFirstChild("PlayerGui")
+		if pg then
+			applyRubikToTree(pg)
+			if not pg:GetAttribute("SX_RubikWatcher") then
+				pg:SetAttribute("SX_RubikWatcher", true)
+				pg.DescendantAdded:Connect(function(obj)
+					if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+						pcall(function() obj.Font = RUBIK_FONT end)
+					end
+				end)
+			end
+		end
+	end
+
+	local cg = game:FindFirstChildOfClass("CoreGui")
+	if cg then
+		applyRubikToTree(cg)
+		if not cg:GetAttribute("SX_RubikWatcher") then
+			cg:SetAttribute("SX_RubikWatcher", true)
+			cg.DescendantAdded:Connect(function(obj)
+				if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+					pcall(function() obj.Font = RUBIK_FONT end)
+				end
+			end)
+		end
+	end
+end
+
+applyRubikGlobal()
+task.delay(0.5, applyRubikGlobal)
+task.delay(2, applyRubikGlobal)
