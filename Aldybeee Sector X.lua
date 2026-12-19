@@ -12699,6 +12699,34 @@ local function launchRemoteControl()
 		if #logs > 100 then table.remove(logs, 1) end
 	end
 
+	local REMOTE_ICON_ID = "rbxassetid://97324533651366"
+	local callStats = {}
+	local logDirty = false
+
+	local function recordCall(remote, rType, ok)
+		local path = remote.Name
+		pcall(function() path = remote:GetFullName() end)
+		local entry = callStats[path]
+		if not entry then
+			entry = {
+				name = remote.Name,
+				path = path,
+				count = 0,
+				success = 0,
+				failed = 0,
+				rType = rType,
+			}
+			callStats[path] = entry
+		end
+		entry.count += 1
+		if ok then
+			entry.success += 1
+		else
+			entry.failed += 1
+		end
+		logDirty = true
+	end
+
 	callButton.MouseButton1Click:Connect(function()
 		if running then return end
 		local targets = getSelectedRemotes()
@@ -12711,7 +12739,6 @@ local function launchRemoteControl()
 		if #targets == 0 then
 			callResultText.Text = "Tidak ada remote yang dicentang / AldyRemoteTest tidak ditemukan."
 			callResultText.TextColor3 = C.AMBER
-			addLog("Remote target tidak ditemukan")
 			return
 		end
 
@@ -12730,12 +12757,16 @@ local function launchRemoteControl()
 
 		running = true
 		totalSent = 0
-		callStatusValue.Text = "Spamming..."
+		callStatusValue.Text = "Calling..."
+		callStatusValue.TextColor3 = C.GREEN
 		callResultText.TextColor3 = C.GREEN
 		callResultText.Text = "Mulai memanggil " .. #targets .. " remote..."
 
 		task.spawn(function()
 			local idx = 0
+			local lastCalledName = "-"
+			local lastCalledType = "RE"
+
 			while running and idx < amount do
 				local stepCount = math.min(burstPerStep, amount - idx)
 				for _ = 1, stepCount do
@@ -12744,21 +12775,28 @@ local function launchRemoteControl()
 					for _, remote in ipairs(targets) do
 						if not running then break end
 						totalSent += 1
+						lastCalledName = remote.Name
 						if remote:IsA("RemoteEvent") then
-							pcall(function()
+							lastCalledType = "RE"
+							local ok = pcall(function()
 								remote:FireServer("STUDIO_STRESS_TEST", idx, table.unpack(args, 1, args.n))
 							end)
+							recordCall(remote, "RE", ok)
 						elseif remote:IsA("RemoteFunction") then
+							lastCalledType = "RF"
 							task.spawn(function()
-								pcall(function()
+								local ok = pcall(function()
 									remote:InvokeServer("STUDIO_STRESS_TEST", idx, table.unpack(args, 1, args.n))
 								end)
+								recordCall(remote, "RF", ok)
 							end)
 						end
 					end
 				end
 
-				callResultText.Text = "Terkirim: " .. totalSent .. " (" .. idx .. "/" .. amount .. " • " .. #targets .. " target)"
+				callStatusValue.Text = "[" .. lastCalledType .. "] " .. lastCalledName
+				callResultText.Text = "Calling: " .. lastCalledName .. " (" .. idx .. "/" .. amount .. " • Total: " .. totalSent .. ")"
+
 				if delayMs > 0 then
 					task.wait(delayMs / 1000)
 				else
@@ -12768,15 +12806,15 @@ local function launchRemoteControl()
 
 			running = false
 			callStatusValue.Text = "Selesai"
-			callResultText.Text = "Total terkirim: " .. totalSent
-			addLog("Selesai: " .. totalSent .. " request ke " .. #targets .. " remote")
+			callStatusValue.TextColor3 = C.AMBER
+			callResultText.Text = "Selesai: " .. totalSent .. "x (" .. lastCalledName .. ")"
 		end)
 	end)
 
 	stopButton.MouseButton1Click:Connect(function()
 		running = false
 		callStatusValue.Text = "Dihentikan"
-		addLog("Dihentikan")
+		callStatusValue.TextColor3 = C.AMBER
 	end)
 
 	copyButton.MouseButton1Click:Connect(function()
@@ -12787,7 +12825,6 @@ local function launchRemoteControl()
 		if setclipboard then pcall(setclipboard, path) end
 		callResultText.Text = path
 		callResultText.TextColor3 = C.WHITE
-		addLog("Path: " .. path)
 	end)
 
 	local logHeader = rcPanel(logPage, 28)
@@ -12797,26 +12834,154 @@ local function launchRemoteControl()
 	registerShimmer(logTitleGrad, logTitleSpeed)
 
 	local logStatus = rcPanel(logPage, 28)
-	rcLabel(logStatus, "Status", UDim2.fromScale(0.4, 1), UDim2.fromScale(0.03, 0))
-	local logStatusValue = rcLabel(logStatus, "Siap scan", UDim2.fromScale(0.54, 1), UDim2.fromScale(0.43, 0), C.AMBER)
+	rcLabel(logStatus, "Terpanggil", UDim2.fromScale(0.42, 1), UDim2.fromScale(0.03, 0))
+	local logStatusValue = rcLabel(logStatus, "0 remote", UDim2.fromScale(0.52, 1), UDim2.fromScale(0.45, 0), C.AMBER)
 	logStatusValue.TextXAlignment = Enum.TextXAlignment.Right
 
-	local logOutput = rcPanel(logPage, 130)
-	local logText = rcLabel(logOutput, "(kosong)", UDim2.fromScale(0.94, 0.94), UDim2.fromScale(0.03, 0.03), C.MUTED)
-	logText.Font = Enum.Font.Code
-	logText.TextYAlignment = Enum.TextYAlignment.Top
+	-- Frame luar pakai Scale (responsive HP/PC)
+	local logContainer = Instance.new("Frame")
+	logContainer.Name = "LogContainer"
+	logContainer.Size = UDim2.fromScale(1, 0.56)
+	logContainer.BackgroundColor3 = C.PANEL
+	logContainer.BorderSizePixel = 0
+	logContainer.ClipsDescendants = true
+	logContainer.Parent = logPage
+	rcCorner(logContainer, 10)
+
+	local logScroll = Instance.new("ScrollingFrame")
+	logScroll.Name = "LogScroll"
+	logScroll.Position = UDim2.fromOffset(6, 6)
+	logScroll.Size = UDim2.new(1, -12, 1, -12)
+	logScroll.BackgroundTransparency = 1
+	logScroll.BorderSizePixel = 0
+	logScroll.ScrollBarThickness = 3
+	logScroll.ScrollBarImageColor3 = C.ACCENT
+	logScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	logScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	logScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+	logScroll.Parent = logContainer
+
+	-- Padding pakai Offset (pixel) agar ukuran item tidak berubah saat di-scroll
+	local logListLayout = Instance.new("UIListLayout")
+	logListLayout.Padding = UDim.new(0, 5)
+	logListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	logListLayout.Parent = logScroll
+
+	local function renderLogList()
+		for _, child in ipairs(logScroll:GetChildren()) do
+			if child:IsA("GuiObject") then child:Destroy() end
+		end
+
+		local sorted = {}
+		local callableCount = 0
+		for _, data in pairs(callStats) do
+			table.insert(sorted, data)
+			if data.success > 0 then
+				callableCount += 1
+			end
+		end
+
+		table.sort(sorted, function(a, b)
+			if a.count ~= b.count then
+				return a.count > b.count
+			end
+			return a.name < b.name
+		end)
+
+		logStatusValue.Text = tostring(callableCount) .. " / " .. tostring(#sorted) .. " bisa di-call"
+		logStatusValue.TextColor3 = callableCount > 0 and C.GREEN or C.AMBER
+
+		if #sorted == 0 then
+			local emptyLbl = rcLabel(logScroll, "(belum ada remote yang dipanggil)", UDim2.new(1, 0, 0, 28), UDim2.new(), C.MUTED)
+			emptyLbl.TextXAlignment = Enum.TextXAlignment.Center
+			return
+		end
+
+		for i, data in ipairs(sorted) do
+			-- Tinggi baris pakai Offset (44px) agar muat nama, lokasi, dan status
+			local row = Instance.new("TextButton")
+			row.Name = "LogRow_" .. tostring(i)
+			row.Size = UDim2.new(1, -4, 0, 44)
+			row.BackgroundColor3 = C.PANEL2
+			row.BorderSizePixel = 0
+			row.Text = ""
+			row.AutoButtonColor = false
+			row.LayoutOrder = i
+			row.Parent = logScroll
+			rcCorner(row, 8)
+
+			local icon = Instance.new("ImageLabel")
+			icon.AnchorPoint = Vector2.new(0, 0.5)
+			icon.Position = UDim2.new(0, 7, 0.5, 0)
+			icon.Size = UDim2.fromOffset(18, 18)
+			icon.BackgroundTransparency = 1
+			icon.Image = REMOTE_ICON_ID
+			icon.ScaleType = Enum.ScaleType.Fit
+			icon.Parent = row
+
+			-- 1. Nama Remote
+			local nameLbl = rcLabel(row, data.name, UDim2.new(1, -84, 0, 14), UDim2.fromOffset(30, 3), C.WHITE)
+			nameLbl.Font = Enum.Font.GothamBold
+			nameLbl.TextSize = 10
+			nameLbl.TextWrapped = false
+			nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+			-- 2. Lokasi / Path Remote (tepat di bawah nama)
+			local pathLbl = rcLabel(row, data.path, UDim2.new(1, -84, 0, 12), UDim2.fromOffset(30, 17), C.MUTED)
+			pathLbl.Font = Enum.Font.Code
+			pathLbl.TextSize = 8
+			pathLbl.TextWrapped = false
+			pathLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+			-- 3. Status (RE/RF • MULTI-CALL / OK / ERR)
+			local statusTag = data.failed > 0 and ("ERR " .. tostring(data.failed))
+				or (data.success > 1 and "MULTI-CALL" or "OK")
+			local subColor = data.failed > 0 and C.AMBER or C.GREEN
+			local subLbl = rcLabel(row, data.rType .. " • " .. statusTag, UDim2.new(1, -84, 0, 11), UDim2.fromOffset(30, 30), subColor)
+			subLbl.TextSize = 8
+			subLbl.TextWrapped = false
+
+			-- Badge jumlah panggilan (1x, 2x, dst.)
+			local countBadge = Instance.new("TextLabel")
+			countBadge.AnchorPoint = Vector2.new(1, 0.5)
+			countBadge.Position = UDim2.new(1, -6, 0.5, 0)
+			countBadge.Size = UDim2.fromOffset(44, 20)
+			countBadge.BackgroundColor3 = C.BG
+			countBadge.BorderSizePixel = 0
+			countBadge.Text = tostring(data.count) .. "x"
+			countBadge.TextColor3 = i == 1 and C.GREEN or C.ACCENT
+			countBadge.TextSize = 10
+			countBadge.Font = Enum.Font.GothamBlack
+			countBadge.Parent = row
+			rcCorner(countBadge, 6)
+
+			-- Klik baris untuk copy full path remote
+			row.MouseButton1Click:Connect(function()
+				if setclipboard then pcall(setclipboard, data.path) end
+				logStatusValue.Text = "Copied: " .. data.name
+				logStatusValue.TextColor3 = C.ACCENT
+			end)
+		end
+	end
 
 	local clearLog = rcButton(logPage, "Bersihkan Log", UDim2.new(1, 0, 0, 30), UDim2.new(), C.PANEL2)
 	clearLog.MouseButton1Click:Connect(function()
-		table.clear(logs)
-		logText.Text = "(kosong)"
+		table.clear(callStats)
+		logDirty = false
+		renderLogList()
 		logStatusValue.Text = "Dibersihkan"
+		logStatusValue.TextColor3 = C.AMBER
 	end)
+
+	renderLogList()
 
 	task.spawn(function()
 		while gui and gui.Parent do
-			logText.Text = #logs == 0 and "(kosong)" or table.concat(logs, "\n")
-			task.wait(0.5)
+			if logDirty then
+				logDirty = false
+				renderLogList()
+			end
+			task.wait(0.35)
 		end
 	end)
 
@@ -14182,6 +14347,2354 @@ local function launchMagnetPart()
 
 	-- ZOOM IN
 	TweenService:Create(mainZoom, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+end
+
+local function launchChatPanel()
+	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
+	local existing = pg:FindFirstChild("AldyChatPanel")
+	if existing then
+		existing.Enabled = not existing.Enabled
+		return
+	end
+
+	local C = {
+		BG = Color3.fromRGB(10, 10, 12),
+		SIDE = Color3.fromRGB(16, 16, 20),
+		PANEL = Color3.fromRGB(24, 24, 29),
+		PANEL2 = Color3.fromRGB(32, 32, 39),
+		ACCENT = Color3.fromRGB(245, 248, 255),
+		WHITE = Color3.fromRGB(242, 244, 248),
+		MUTED = Color3.fromRGB(150, 155, 168),
+		GREEN = Color3.fromRGB(110, 235, 165),
+		AMBER = Color3.fromRGB(255, 196, 92),
+		RED = Color3.fromRGB(235, 95, 95),
+	}
+
+	local CONFIG = {
+		DEFAULT_COOLDOWN = 0,
+		MIN_COOLDOWN = 0,
+		MAX_COOLDOWN = 60,
+		MAX_MESSAGES = 100,
+	}
+
+	local messages = {}
+	local selectedIndex = nil
+	local sentCount = 0
+	local currentCooldown = CONFIG.DEFAULT_COOLDOWN
+	local lastSend = 0
+	local sending = false
+	local prefix = ""
+	local suffix = ""
+	local activePage = "Chat"
+	local isMinimized = false
+	local closing = false
+	local shimmerEntries = {}
+
+	local function create(className, parent, properties)
+		local object = Instance.new(className)
+		for property, value in pairs(properties or {}) do
+			object[property] = value
+		end
+		object.Parent = parent
+		return object
+	end
+
+	local function cpCorner(object, radius)
+		return create("UICorner", object, {
+			CornerRadius = UDim.new(0, radius or 9),
+		})
+	end
+
+	local function addShimmer(target, speed, transPeak)
+		local grad = Instance.new("UIGradient")
+		grad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(95, 95, 105)),
+			ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(210, 235, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(95, 95, 105)),
+		})
+		grad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.25),
+			NumberSequenceKeypoint.new(0.5, transPeak or 0.02),
+			NumberSequenceKeypoint.new(1, 0.25),
+		})
+		grad.Rotation = 25
+		grad.Parent = target
+		table.insert(shimmerEntries, {grad = grad, speed = speed or 1.6, phase = math.random() * 6.28})
+		return grad
+	end
+
+	local function applyBindableHoverSize(btn, hoverScale, pressScale)
+		local hScale = hoverScale or 1.03
+		local pScale = pressScale or 0.96
+
+		local btnScale = btn:FindFirstChildOfClass("UIScale")
+		if not btnScale then
+			btnScale = Instance.new("UIScale")
+			btnScale.Scale = 1
+			btnScale.Parent = btn
+		end
+
+		local bindable = Instance.new("BindableEvent")
+		bindable.Name = "BindableHoverSize"
+		bindable.Parent = btn
+
+		local isHovering = false
+		local isPressing = false
+		local activeTween = nil
+
+		local function tweenScale(targetScale)
+			if activeTween then activeTween:Cancel() end
+			activeTween = TweenService:Create(
+				btnScale,
+				TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{Scale = targetScale}
+			)
+			activeTween:Play()
+		end
+
+		bindable.Event:Connect(function(modeOrScale)
+			if typeof(modeOrScale) == "number" then
+				tweenScale(modeOrScale)
+			elseif modeOrScale == "Enter" then
+				isHovering = true
+				if not isPressing then tweenScale(hScale) end
+			elseif modeOrScale == "Leave" then
+				isHovering = false
+				isPressing = false
+				tweenScale(1)
+			elseif modeOrScale == "Press" then
+				isPressing = true
+				tweenScale(pScale)
+			elseif modeOrScale == "Release" then
+				isPressing = false
+				tweenScale(isHovering and hScale or 1)
+			end
+		end)
+
+		btn.MouseEnter:Connect(function() bindable:Fire("Enter") end)
+		btn.MouseLeave:Connect(function() bindable:Fire("Leave") end)
+		btn.MouseButton1Down:Connect(function() bindable:Fire("Press") end)
+		btn.MouseButton1Up:Connect(function() bindable:Fire("Release") end)
+		return bindable
+	end
+
+	local function trim(value)
+		return tostring(value):gsub("^%s+", ""):gsub("%s+$", "")
+	end
+
+	local Gui = create("ScreenGui", pg, {
+		Name = "AldyChatPanel",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 999,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	})
+
+	local Main = create("Frame", Gui, {
+		Name = "Main",
+		Size = UDim2.fromScale(0.214, 0.431),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = C.BG,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+	})
+
+	cpCorner(Main, 14)
+
+	local mainZoom = create("UIScale", Main, {
+		Name = "ZoomScale",
+		Scale = 0.65,
+	})
+
+	local sizeConstraint = create("UISizeConstraint", Main, {
+		MinSize = Vector2.new(180, 150),
+		MaxSize = Vector2.new(960, 680),
+	})
+
+	local outlineStroke = create("UIStroke", Main, {
+		Color = C.ACCENT,
+		Thickness = 1.6,
+		Transparency = 0.1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	})
+	addShimmer(outlineStroke, 1.6, 0.0)
+
+	-- SIDEBAR
+	local Sidebar = create("Frame", Main, {
+		Name = "Sidebar",
+		Size = UDim2.fromScale(0.26, 1),
+		Position = UDim2.fromScale(0, 0),
+		BackgroundColor3 = C.SIDE,
+		BorderSizePixel = 0,
+		Active = true,
+	})
+	cpCorner(Sidebar, 14)
+
+	local SideTitle = create("TextLabel", Sidebar, {
+		Name = "SideTitle",
+		Size = UDim2.fromScale(1, 0.14),
+		BackgroundTransparency = 1,
+		Text = "ALDY\nCHAT",
+		TextColor3 = C.ACCENT,
+		Font = Enum.Font.GothamBlack,
+		TextScaled = true,
+		LayoutOrder = 0,
+	})
+	addShimmer(SideTitle, 2.0, 0.0)
+
+	create("UIPadding", Sidebar, {
+		PaddingTop = UDim.new(0, 8),
+		PaddingLeft = UDim.new(0, 5),
+		PaddingRight = UDim.new(0, 5),
+	})
+
+	create("UIListLayout", Sidebar, {
+		FillDirection = Enum.FillDirection.Vertical,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Top,
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+
+	-- TOP BAR (DRAG + MINIMIZE + CLOSE)
+	local TopBar = create("Frame", Main, {
+		Name = "TopControls",
+		Position = UDim2.fromScale(0.28, 0.015),
+		Size = UDim2.fromScale(0.695, 0.07),
+		BackgroundTransparency = 1,
+		Active = true,
+		ZIndex = 20,
+	})
+
+	create("TextLabel", TopBar, {
+		Name = "HeaderDragTitle",
+		Position = UDim2.fromScale(0, 0),
+		Size = UDim2.new(1, -46, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "DRAG",
+		TextColor3 = C.MUTED,
+		TextSize = 9,
+		Font = Enum.Font.GothamBold,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 20,
+	})
+
+	local function makeTopBtn(text, rightOff)
+		local b = create("TextButton", TopBar, {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -rightOff, 0.5, 0),
+			Size = UDim2.fromOffset(18, 18),
+			BackgroundColor3 = C.PANEL2,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = C.WHITE,
+			TextSize = 12,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			ZIndex = 21,
+		})
+		cpCorner(b, 5)
+		local st = create("UIStroke", b, {
+			Color = C.ACCENT,
+			Thickness = 1,
+			Transparency = 0.25,
+		})
+		addShimmer(st, 1.6, 0.0)
+		applyBindableHoverSize(b, 1.1, 0.9)
+		return b
+	end
+
+	local minBtn = makeTopBtn("−", 22)
+	local closeTopBtn = makeTopBtn("×", 0)
+
+	-- RESIZE HANDLE
+	local resizeHandle = create("TextButton", Main, {
+		Name = "ResizeHandle",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -2, 1, -2),
+		Size = UDim2.fromOffset(20, 20),
+		BackgroundColor3 = C.PANEL2,
+		BorderSizePixel = 0,
+		Text = "◢",
+		TextColor3 = C.ACCENT,
+		TextSize = 11,
+		Font = Enum.Font.GothamBold,
+		AutoButtonColor = false,
+		ZIndex = 30,
+	})
+	cpCorner(resizeHandle, 5)
+	applyBindableHoverSize(resizeHandle, 1.1, 0.92)
+
+	-- CONTENT AREA
+	local Content = create("Frame", Main, {
+		Name = "Content",
+		Position = UDim2.fromScale(0.28, 0.095),
+		Size = UDim2.fromScale(0.695, 0.875),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+	})
+
+	local Navigation = {}
+	local function createNavButton(name, order)
+		local button = create("TextButton", Sidebar, {
+			Name = name .. "Button",
+			Size = UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+			Text = name,
+			TextColor3 = C.WHITE,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			LayoutOrder = order,
+		})
+		cpCorner(button, 8)
+		applyBindableHoverSize(button, 1.03, 0.96)
+		Navigation[name] = button
+		return button
+	end
+
+	createNavButton("Chat", 1)
+	createNavButton("Pesan", 2)
+	createNavButton("Setting", 3)
+
+	local Pages = {}
+	local function createPage(name)
+		local page = create("ScrollingFrame", Content, {
+			Name = name .. "Page",
+			Size = UDim2.fromScale(1, 1),
+			Position = UDim2.fromScale(0, 0),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = C.ACCENT,
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			Visible = false,
+		})
+
+		create("UIPadding", page, {
+			PaddingBottom = UDim.new(0, 18),
+			PaddingRight = UDim.new(0, 4),
+		})
+
+		create("UIListLayout", page, {
+			FillDirection = Enum.FillDirection.Vertical,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Padding = UDim.new(0, 6),
+		})
+
+		Pages[name] = page
+		return page
+	end
+
+	local ChatPage = createPage("Chat")
+	local MessagePage = createPage("Pesan")
+	local SettingPage = createPage("Setting")
+
+	local function switchPage(name)
+		activePage = name
+		for pageName, page in pairs(Pages) do
+			page.Visible = pageName == activePage
+		end
+		for buttonName, button in pairs(Navigation) do
+			local selected = buttonName == activePage
+			button.BackgroundColor3 = selected and C.PANEL2 or C.PANEL
+			button.TextColor3 = selected and C.ACCENT or C.WHITE
+		end
+	end
+
+	for name, button in pairs(Navigation) do
+		button.MouseButton1Click:Connect(function()
+			switchPage(name)
+		end)
+	end
+
+	local function addTag(parent, text)
+		local bar = create("Frame", parent, {
+			Size = UDim2.new(1, 0, 0, 26),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+		})
+		cpCorner(bar, 8)
+		local lbl = create("TextLabel", bar, {
+			Size = UDim2.fromScale(0.94, 1),
+			Position = UDim2.fromScale(0.03, 0),
+			BackgroundTransparency = 1,
+			Text = text,
+			TextColor3 = C.ACCENT,
+			TextSize = 10,
+			Font = Enum.Font.GothamBlack,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		addShimmer(lbl, 1.8, 0.0)
+		return lbl
+	end
+
+	local function addRow(parent, title, value)
+		local row = create("Frame", parent, {
+			Size = UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+		})
+		cpCorner(row, 8)
+
+		create("TextLabel", row, {
+			Size = UDim2.new(0.55, 0, 1, 0),
+			Position = UDim2.fromScale(0.04, 0),
+			BackgroundTransparency = 1,
+			Text = title,
+			TextColor3 = C.MUTED,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 10,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+
+		local valueLabel = create("TextLabel", row, {
+			Size = UDim2.new(0.38, 0, 1, 0),
+			Position = UDim2.fromScale(0.58, 0),
+			BackgroundTransparency = 1,
+			Text = value or "",
+			TextColor3 = C.AMBER,
+			Font = Enum.Font.GothamBold,
+			TextSize = 10,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+
+		return valueLabel
+	end
+
+	local function addButton(parent, text, textColor, height)
+		local button = create("TextButton", parent, {
+			Size = UDim2.new(1, 0, 0, height or 30),
+			BackgroundColor3 = C.PANEL2,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = textColor or C.ACCENT,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+		})
+		cpCorner(button, 8)
+		applyBindableHoverSize(button, 1.03, 0.96)
+		return button
+	end
+
+	local function addInput(parent, placeholder, height, multiline)
+		local input = create("TextBox", parent, {
+			Size = UDim2.new(1, 0, 0, height or 30),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+			Text = "",
+			PlaceholderText = placeholder,
+			PlaceholderColor3 = C.MUTED,
+			TextColor3 = C.WHITE,
+			TextSize = 10,
+			Font = Enum.Font.Code,
+			ClearTextOnFocus = false,
+			TextWrapped = true,
+			MultiLine = multiline or false,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = multiline and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
+		})
+		cpCorner(input, 8)
+		create("UIPadding", input, {
+			PaddingLeft = UDim.new(0, 8),
+			PaddingRight = UDim.new(0, 8),
+			PaddingTop = UDim.new(0, 6),
+			PaddingBottom = UDim.new(0, 6),
+		})
+		return input
+	end
+
+	local function addNote(parent, text)
+		local frame = create("Frame", parent, {
+			Size = UDim2.new(1, 0, 0, 46),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+		})
+		cpCorner(frame, 8)
+		create("TextLabel", frame, {
+			Size = UDim2.new(1, -14, 1, -8),
+			Position = UDim2.fromOffset(7, 4),
+			BackgroundTransparency = 1,
+			Text = text,
+			TextColor3 = C.MUTED,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Center,
+			Font = Enum.Font.Gotham,
+			TextSize = 9,
+		})
+		return frame
+	end
+
+	-- ==================== TAB: CHAT ====================
+	local statusValue = addTag(ChatPage, "CHAT")
+	local statusRow = addRow(ChatPage, "Status", "Siap")
+	local sentValue = addRow(ChatPage, "Terkirim", "0")
+	local roundsValue = addRow(ChatPage, "Tersimpan", "0")
+
+	addTag(ChatPage, "PESAN TERPILIH")
+	local selectedPreview = create("TextLabel", ChatPage, {
+		Size = UDim2.new(1, 0, 0, 38),
+		BackgroundColor3 = C.PANEL,
+		BorderSizePixel = 0,
+		Text = "Belum ada pesan dipilih",
+		TextColor3 = C.MUTED,
+		TextSize = 10,
+		Font = Enum.Font.Gotham,
+		TextWrapped = true,
+	})
+	cpCorner(selectedPreview, 8)
+
+	local sendSelectedButton = addButton(ChatPage, "Kirim pesan terpilih", C.GREEN, 30)
+
+	addTag(ChatPage, "KIRIM MANUAL")
+	local manualInput = addInput(ChatPage, "Tulis pesan...", 46, true)
+	local sendManualButton = addButton(ChatPage, "Kirim ke chat Roblox", C.ACCENT, 30)
+	addNote(ChatPage, "Pilih pesan dari tab Pesan atau tulis manual. Pesan langsung terkirim saat tombol ditekan.")
+
+	-- ==================== TAB: PESAN ====================
+	addTag(MessagePage, "TAMBAH PESAN")
+	local newMessageInput = addInput(MessagePage, "Pesan baru...", 30, false)
+	local addMessageButton = addButton(MessagePage, "Tambah pesan", C.GREEN, 30)
+
+	addTag(MessagePage, "IMPORT TEKS")
+	local importInput = addInput(MessagePage, "Tempel isi .txt di sini, 1 pesan/baris", 76, true)
+	local importAddButton = addButton(MessagePage, "Import (tambahkan)", C.ACCENT, 28)
+	local importReplaceButton = addButton(MessagePage, "Import (ganti semua)", C.AMBER, 28)
+
+	addTag(MessagePage, "DAFTAR PESAN")
+	local messageCount = addRow(MessagePage, "Jumlah pesan", "0")
+	local deleteAllButton = addButton(MessagePage, "Hapus semua pesan", C.RED, 28)
+
+	local messageList = create("ScrollingFrame", MessagePage, {
+		Name = "MessageList",
+		Size = UDim2.new(1, 0, 0, 120),
+		BackgroundColor3 = C.PANEL,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = C.ACCENT,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+	})
+	cpCorner(messageList, 8)
+	create("UIPadding", messageList, {
+		PaddingTop = UDim.new(0, 5),
+		PaddingBottom = UDim.new(0, 5),
+		PaddingLeft = UDim.new(0, 5),
+		PaddingRight = UDim.new(0, 5),
+	})
+	create("UIListLayout", messageList, {
+		FillDirection = Enum.FillDirection.Vertical,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, 5),
+	})
+
+	-- ==================== TAB: SETTING ====================
+	addTag(SettingPage, "PENGIRIMAN")
+	local cooldownInput = addInput(SettingPage, "Jeda (detik, 0 = langsung)", 30, false)
+	cooldownInput.Text = tostring(CONFIG.DEFAULT_COOLDOWN)
+	addNote(SettingPage, "Default 0 detik (langsung kirim). Isi angka jika ingin memberi jeda antar pesan.")
+
+	addTag(SettingPage, "FORMAT")
+	local prefixInput = addInput(SettingPage, "Awalan pesan", 30, false)
+	local suffixInput = addInput(SettingPage, "Akhiran pesan", 30, false)
+
+	addTag(SettingPage, "SETTING")
+	local closeButton = addButton(SettingPage, "Tutup Chat Panel", C.RED, 30)
+
+	-- ==================== LOGIC ====================
+	local function updateStatus(text)
+		statusRow.Text = text
+		statusValue.Text = "CHAT"
+	end
+
+	local function updateCounters()
+		sentValue.Text = tostring(sentCount)
+		roundsValue.Text = tostring(#messages)
+		messageCount.Text = tostring(#messages)
+
+		if selectedIndex and messages[selectedIndex] then
+			selectedPreview.Text = messages[selectedIndex]
+			selectedPreview.TextColor3 = C.WHITE
+		else
+			selectedIndex = nil
+			selectedPreview.Text = "Belum ada pesan dipilih"
+			selectedPreview.TextColor3 = C.MUTED
+		end
+	end
+
+	local function refreshMessageList()
+		for _, child in ipairs(messageList:GetChildren()) do
+			if child:IsA("Frame") then child:Destroy() end
+		end
+
+		for index, message in ipairs(messages) do
+			local row = create("Frame", messageList, {
+				Name = "MessageRow",
+				Size = UDim2.new(1, -4, 0, 30),
+				BackgroundColor3 = selectedIndex == index and C.PANEL2 or C.BG,
+				BorderSizePixel = 0,
+				LayoutOrder = index,
+			})
+			cpCorner(row, 7)
+
+			local choose = create("TextButton", row, {
+				Name = "Choose",
+				Size = UDim2.new(1, -32, 1, 0),
+				BackgroundTransparency = 1,
+				Text = tostring(index) .. ". " .. message,
+				TextColor3 = selectedIndex == index and C.GREEN or C.WHITE,
+				TextSize = 9,
+				Font = Enum.Font.GothamMedium,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				AutoButtonColor = false,
+			})
+			create("UIPadding", choose, {PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 4)})
+
+			local remove = create("TextButton", row, {
+				Name = "Remove",
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -4, 0.5, 0),
+				Size = UDim2.fromOffset(20, 20),
+				BackgroundColor3 = C.PANEL2,
+				BorderSizePixel = 0,
+				Text = "×",
+				TextColor3 = C.RED,
+				TextSize = 13,
+				Font = Enum.Font.GothamBold,
+				AutoButtonColor = false,
+			})
+			cpCorner(remove, 5)
+			applyBindableHoverSize(remove, 1.08, 0.92)
+
+			choose.MouseButton1Click:Connect(function()
+				selectedIndex = index
+				updateCounters()
+				refreshMessageList()
+			end)
+
+			remove.MouseButton1Click:Connect(function()
+				table.remove(messages, index)
+				if selectedIndex == index then
+					selectedIndex = nil
+				elseif selectedIndex and selectedIndex > index then
+					selectedIndex -= 1
+				end
+				updateCounters()
+				refreshMessageList()
+			end)
+		end
+
+		updateCounters()
+	end
+
+	local function addMessage(value)
+		local text = trim(value)
+		if text == "" then
+			updateStatus("Pesan kosong")
+			return false
+		end
+		if #messages >= CONFIG.MAX_MESSAGES then
+			updateStatus("Maksimal 100 pesan")
+			return false
+		end
+		table.insert(messages, text)
+		updateCounters()
+		refreshMessageList()
+		return true
+	end
+
+	local function getChannel()
+		local channels = TextChatService:FindFirstChild("TextChannels") or TextChatService:WaitForChild("TextChannels", 10)
+		if not channels then return nil end
+		local general = channels:FindFirstChild("RBXGeneral")
+		if general and general:IsA("TextChannel") then return general end
+		return nil
+	end
+
+	local channel = nil
+	task.spawn(function()
+		channel = getChannel()
+		updateStatus(channel and "Terhubung" or "Channel tidak ada")
+	end)
+
+	local function sendToChat(rawText)
+		local message = trim(rawText)
+		if message == "" then updateStatus("Pesan kosong"); return end
+		if sending then updateStatus("Sedang mengirim"); return end
+
+		if currentCooldown > 0 then
+			local elapsed = os.clock() - lastSend
+			local remaining = currentCooldown - elapsed
+			if remaining > 0 then
+				updateStatus("Tunggu " .. math.ceil(remaining) .. " dtk")
+				return
+			end
+		end
+
+		if not channel or not channel.Parent then channel = getChannel() end
+		if not channel then updateStatus("RBXGeneral offline"); return end
+
+		local finalMessage = prefix .. message .. suffix
+		if trim(finalMessage) == "" then updateStatus("Pesan kosong"); return end
+
+		sending = true
+		lastSend = os.clock()
+		updateStatus("Mengirim...")
+
+		task.spawn(function()
+			local success, result = pcall(function()
+				return channel:SendAsync(finalMessage)
+			end)
+			sending = false
+			if success then
+				sentCount += 1
+				sentValue.Text = tostring(sentCount)
+				updateStatus("Terkirim")
+			else
+				updateStatus("Gagal mengirim")
+				warn("[AldyChatPanel] SendAsync error:", result)
+			end
+		end)
+	end
+
+	addMessageButton.MouseButton1Click:Connect(function()
+		if addMessage(newMessageInput.Text) then
+			newMessageInput.Text = ""
+			updateStatus("Ditambahkan")
+		end
+	end)
+
+	local function importMessages(replaceAll)
+		local imported = {}
+		for line in string.gmatch(importInput.Text, "[^\r\n]+") do
+			local text = trim(line)
+			if text ~= "" then table.insert(imported, text) end
+		end
+		if #imported == 0 then updateStatus("Tidak ada pesan"); return end
+		if replaceAll then
+			table.clear(messages)
+			selectedIndex = nil
+		end
+		local added = 0
+		for _, text in ipairs(imported) do
+			if #messages >= CONFIG.MAX_MESSAGES then break end
+			table.insert(messages, text)
+			added += 1
+		end
+		updateCounters()
+		refreshMessageList()
+		updateStatus(tostring(added) .. " diimpor")
+	end
+
+	importAddButton.MouseButton1Click:Connect(function() importMessages(false) end)
+	importReplaceButton.MouseButton1Click:Connect(function() importMessages(true) end)
+	deleteAllButton.MouseButton1Click:Connect(function()
+		table.clear(messages)
+		selectedIndex = nil
+		updateCounters()
+		refreshMessageList()
+		updateStatus("Dihapus semua")
+	end)
+
+	sendSelectedButton.MouseButton1Click:Connect(function()
+		if not selectedIndex or not messages[selectedIndex] then
+			updateStatus("Pilih pesan dulu")
+			return
+		end
+		sendToChat(messages[selectedIndex])
+	end)
+
+	sendManualButton.MouseButton1Click:Connect(function()
+		local text = trim(manualInput.Text)
+		if text ~= "" then sendToChat(text) end
+	end)
+
+	manualInput.FocusLost:Connect(function(enterPressed)
+		if enterPressed then
+			local text = trim(manualInput.Text)
+			if text ~= "" then sendToChat(text) end
+		end
+	end)
+
+	cooldownInput.FocusLost:Connect(function()
+		local number = tonumber(cooldownInput.Text) or CONFIG.DEFAULT_COOLDOWN
+		currentCooldown = math.clamp(number, CONFIG.MIN_COOLDOWN, CONFIG.MAX_COOLDOWN)
+		cooldownInput.Text = tostring(currentCooldown)
+		updateStatus("Jeda: " .. tostring(currentCooldown) .. "s")
+	end)
+
+	prefixInput.FocusLost:Connect(function() prefix = prefixInput.Text end)
+	suffixInput.FocusLost:Connect(function() suffix = suffixInput.Text end)
+
+	-- ==================== MINIMIZE, CLOSE (ZOOM OUT), DRAG & RESIZE ====================
+	local normalSize = Main.Size
+	local normalMinSize = sizeConstraint.MinSize
+	local normalMaxSize = sizeConstraint.MaxSize
+
+	local function setMinState(state)
+		isMinimized = state
+		if isMinimized then
+			normalSize = Main.Size
+			normalMinSize = sizeConstraint.MinSize
+			normalMaxSize = sizeConstraint.MaxSize
+			sizeConstraint.MinSize = Vector2.new(160, 28)
+			sizeConstraint.MaxSize = Vector2.new(320, 38)
+			Main.Size = UDim2.fromScale(0.214, 0.06)
+			Sidebar.Visible = false
+			Content.Visible = false
+			resizeHandle.Visible = false
+			TopBar.Position = UDim2.fromScale(0.04, 0)
+			TopBar.Size = UDim2.fromScale(0.92, 1)
+			minBtn.Text = "+"
+		else
+			sizeConstraint.MinSize = normalMinSize
+			sizeConstraint.MaxSize = normalMaxSize
+			Main.Size = normalSize
+			Sidebar.Visible = true
+			Content.Visible = true
+			resizeHandle.Visible = true
+			TopBar.Position = UDim2.fromScale(0.28, 0.015)
+			TopBar.Size = UDim2.fromScale(0.695, 0.07)
+			minBtn.Text = "−"
+		end
+	end
+
+	minBtn.MouseButton1Click:Connect(function() setMinState(not isMinimized) end)
+
+	local function zoomInMenu()
+		mainZoom.Scale = 0.65
+		TweenService:Create(mainZoom, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+	end
+
+	local function zoomOutAndClose()
+		if closing then return end
+		closing = true
+		local tw = TweenService:Create(mainZoom, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0.65})
+		tw:Play()
+		tw.Completed:Connect(function()
+			if Gui and Gui.Parent then Gui:Destroy() end
+		end)
+	end
+
+	closeTopBtn.MouseButton1Click:Connect(zoomOutAndClose)
+	closeButton.MouseButton1Click:Connect(zoomOutAndClose)
+
+	local draggingHeader = false
+	local dragStartPos = Vector2.zero
+	local mainStartPos = UDim2.new()
+	local resizingWindow = false
+	local resizeStartPos = Vector2.zero
+	local mainStartAbsSize = Vector2.new(250, 260)
+
+	local function beginDrag(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			draggingHeader = true
+			dragStartPos = Vector2.new(inp.Position.X, inp.Position.Y)
+			mainStartPos = Main.Position
+		end
+	end
+	TopBar.InputBegan:Connect(beginDrag)
+	Sidebar.InputBegan:Connect(beginDrag)
+
+	resizeHandle.InputBegan:Connect(function(inp)
+		if isMinimized then return end
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			resizingWindow = true
+			resizeStartPos = Vector2.new(inp.Position.X, inp.Position.Y)
+			mainStartAbsSize = Main.AbsoluteSize
+		end
+	end)
+
+	local inputChangedConn = UserInputService.InputChanged:Connect(function(inp)
+		if not Gui or not Gui.Parent then return end
+		if inp.UserInputType ~= Enum.UserInputType.MouseMovement and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+		local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+		local curPos = Vector2.new(inp.Position.X, inp.Position.Y)
+
+		if draggingHeader then
+			local delta = curPos - dragStartPos
+			Main.Position = UDim2.new(
+				math.clamp(mainStartPos.X.Scale + delta.X / math.max(vp.X, 1), 0.1, 0.9),
+				mainStartPos.X.Offset,
+				math.clamp(mainStartPos.Y.Scale + delta.Y / math.max(vp.Y, 1), 0.08, 0.92),
+				mainStartPos.Y.Offset
+			)
+		elseif resizingWindow and not isMinimized then
+			local delta = (curPos - resizeStartPos) * 2
+			local targetW = math.clamp(mainStartAbsSize.X + delta.X, sizeConstraint.MinSize.X, math.min(sizeConstraint.MaxSize.X, vp.X * 0.96))
+			local targetH = math.clamp(mainStartAbsSize.Y + delta.Y, sizeConstraint.MinSize.Y, math.min(sizeConstraint.MaxSize.Y, vp.Y * 0.94))
+			local newSize = UDim2.fromScale(targetW / math.max(vp.X, 1), targetH / math.max(vp.Y, 1))
+			Main.Size = newSize
+			normalSize = newSize
+		end
+	end)
+
+	local inputEndedConn = UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			draggingHeader = false
+			resizingWindow = false
+		end
+	end)
+
+	local shimmerConn = RunService.RenderStepped:Connect(function(dt)
+		if not Gui or not Gui.Parent then return end
+		local clampedDt = math.min(math.max(dt, 0), 0.05)
+		for i = #shimmerEntries, 1, -1 do
+			local entry = shimmerEntries[i]
+			if entry.grad and entry.grad.Parent then
+				entry.phase = (entry.phase + clampedDt * entry.speed) % (math.pi * 2)
+				entry.grad.Offset = Vector2.new(math.sin(entry.phase) * 0.45, 0)
+			else
+				table.remove(shimmerEntries, i)
+			end
+		end
+	end)
+
+	Gui.Destroying:Connect(function()
+		if shimmerConn then shimmerConn:Disconnect() end
+		if inputChangedConn then inputChangedConn:Disconnect() end
+		if inputEndedConn then inputEndedConn:Disconnect() end
+	end)
+
+	refreshMessageList()
+	switchPage("Chat")
+	zoomInMenu()
+end
+
+local function launchDonationPanel()
+	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
+	local existing = pg:FindFirstChild("AldyDonationPanel")
+	if existing then
+		existing.Enabled = not existing.Enabled
+		return
+	end
+
+	local MarketplaceService = game:GetService("MarketplaceService")
+	local HttpService = game:GetService("HttpService")
+	local Player = Players.LocalPlayer
+
+	local CONFIG = {
+		GAMEPASS_IDS = {},
+		MIN_PROMPT_INTERVAL = 0,
+		MAX_PRODUCTS = 500,
+		DEFAULT_LIMIT = 0,
+		PURCHASE_REMOTE_NAME = "", -- Kosongkan agar otomatis cari saat start
+	}
+
+	-- [ALDY-OBSIDIAN-SHIMMER] PALETTE
+	local C = {
+		BG = Color3.fromRGB(10, 10, 12),
+		SIDE = Color3.fromRGB(16, 16, 20),
+		PANEL = Color3.fromRGB(24, 24, 29),
+		PANEL2 = Color3.fromRGB(32, 32, 39),
+		ACCENT = Color3.fromRGB(245, 248, 255),
+		WHITE = Color3.fromRGB(242, 244, 248),
+		MUTED = Color3.fromRGB(150, 155, 168),
+		GREEN = Color3.fromRGB(110, 235, 165),
+		AMBER = Color3.fromRGB(255, 196, 92),
+		RED = Color3.fromRGB(235, 95, 95),
+	}
+
+	local catalog = {}
+	local selected = nil
+	local selectedId = nil
+	local sortMode = "priceUp"
+	local searchText = ""
+	local currentPage = "Donasi"
+	local purchaseRemoteName = CONFIG.PURCHASE_REMOTE_NAME
+
+	local loading = false
+	local promptBusy = false
+	local manualMode = false
+	local lastPrompt = 0
+
+	local promptCount = 0
+	local maxPromptCount = CONFIG.DEFAULT_LIMIT
+	local promptInterval = CONFIG.MIN_PROMPT_INTERVAL
+
+	local isMinimized = false
+	local closing = false
+	local shimmerEntries = {}
+
+	local foundPurchaseRemotes = {}
+	local foundRemoteIdx = 0
+
+	local PURCHASE_KEYWORDS = {
+		{key = "purchase", score = 5},
+		{key = "prompt", score = 5},
+		{key = "donat", score = 5},
+		{key = "donasi", score = 5},
+		{key = "gamepass", score = 4},
+		{key = "devproduct", score = 4},
+		{key = "product", score = 4},
+		{key = "buy", score = 3},
+		{key = "beli", score = 3},
+		{key = "pass", score = 2},
+		{key = "shop", score = 2},
+		{key = "store", score = 2},
+		{key = "gift", score = 2},
+		{key = "tip", score = 2},
+	}
+
+	local IGNORE_KEYWORDS = {"chat", "music", "sound", "audio", "dance", "emote", "carry", "kick", "ban"}
+
+	local function new(class, parent, properties)
+		local object = Instance.new(class)
+		for key, value in pairs(properties or {}) do
+			object[key] = value
+		end
+		object.Parent = parent
+		return object
+	end
+
+	local function round(object, radius)
+		return new("UICorner", object, {
+			CornerRadius = UDim.new(0, radius or 9),
+		})
+	end
+
+	local function addShimmer(target, speed, transPeak)
+		local grad = Instance.new("UIGradient")
+		grad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(95, 95, 105)),
+			ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(210, 235, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(95, 95, 105)),
+		})
+		grad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.25),
+			NumberSequenceKeypoint.new(0.5, transPeak or 0.02),
+			NumberSequenceKeypoint.new(1, 0.25),
+		})
+		grad.Rotation = 25
+		grad.Parent = target
+		table.insert(shimmerEntries, {grad = grad, speed = speed or 1.6, phase = math.random() * 6.28})
+		return grad
+	end
+
+	local function applyBindableHoverSize(btn, hoverScale, pressScale)
+		local hScale = hoverScale or 1.03
+		local pScale = pressScale or 0.96
+
+		local btnScale = btn:FindFirstChildOfClass("UIScale")
+		if not btnScale then
+			btnScale = Instance.new("UIScale")
+			btnScale.Scale = 1
+			btnScale.Parent = btn
+		end
+
+		local bindable = Instance.new("BindableEvent")
+		bindable.Name = "BindableHoverSize"
+		bindable.Parent = btn
+
+		local isHovering = false
+		local isPressing = false
+		local activeTween = nil
+
+		local function tweenScale(targetScale)
+			if activeTween then activeTween:Cancel() end
+			activeTween = TweenService:Create(
+				btnScale,
+				TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{Scale = targetScale}
+			)
+			activeTween:Play()
+		end
+
+		bindable.Event:Connect(function(modeOrScale)
+			if typeof(modeOrScale) == "number" then
+				tweenScale(modeOrScale)
+			elseif modeOrScale == "Enter" then
+				isHovering = true
+				if not isPressing then tweenScale(hScale) end
+			elseif modeOrScale == "Leave" then
+				isHovering = false
+				isPressing = false
+				tweenScale(1)
+			elseif modeOrScale == "Press" then
+				isPressing = true
+				tweenScale(pScale)
+			elseif modeOrScale == "Release" then
+				isPressing = false
+				tweenScale(isHovering and hScale or 1)
+			end
+		end)
+
+		btn.MouseEnter:Connect(function() bindable:Fire("Enter") end)
+		btn.MouseLeave:Connect(function() bindable:Fire("Leave") end)
+		btn.MouseButton1Down:Connect(function() bindable:Fire("Press") end)
+		btn.MouseButton1Up:Connect(function() bindable:Fire("Release") end)
+		return bindable
+	end
+
+	local function label(parent, text, size, color, font)
+		return new("TextLabel", parent, {
+			BackgroundTransparency = 1,
+			Size = size,
+			Text = text,
+			TextColor3 = color or C.WHITE,
+			TextSize = 10,
+			Font = font or Enum.Font.GothamMedium,
+			TextWrapped = true,
+		})
+	end
+
+	local function trim(text)
+		return tostring(text):gsub("^%s+", ""):gsub("%s+$", "")
+	end
+
+	local Gui = new("ScreenGui", pg, {
+		Name = "AldyDonationPanel",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 999,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	})
+
+	local Main = new("Frame", Gui, {
+		Name = "Main",
+		Size = UDim2.fromScale(0.214, 0.431),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = C.BG,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+	})
+
+	round(Main, 14)
+
+	local mainZoom = new("UIScale", Main, {
+		Name = "ZoomScale",
+		Scale = 0.65,
+	})
+
+	local sizeConstraint = new("UISizeConstraint", Main, {
+		MinSize = Vector2.new(180, 150),
+		MaxSize = Vector2.new(960, 680),
+	})
+
+	local outlineStroke = new("UIStroke", Main, {
+		Color = C.ACCENT,
+		Thickness = 1.6,
+		Transparency = 0.1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	})
+	addShimmer(outlineStroke, 1.6, 0.0)
+
+	-- SIDEBAR
+	local Sidebar = new("Frame", Main, {
+		Name = "Sidebar",
+		Size = UDim2.fromScale(0.26, 1),
+		Position = UDim2.fromScale(0, 0),
+		BackgroundColor3 = C.SIDE,
+		BorderSizePixel = 0,
+		Active = true,
+	})
+	round(Sidebar, 14)
+
+	local SideTitle = new("TextLabel", Sidebar, {
+		Name = "SideTitle",
+		Size = UDim2.fromScale(1, 0.14),
+		BackgroundTransparency = 1,
+		Text = "ALDY\nDONATE",
+		TextColor3 = C.ACCENT,
+		Font = Enum.Font.GothamBlack,
+		TextScaled = true,
+		LayoutOrder = 0,
+	})
+	addShimmer(SideTitle, 2.0, 0.0)
+
+	new("UIPadding", Sidebar, {
+		PaddingTop = UDim.new(0, 8),
+		PaddingLeft = UDim.new(0, 5),
+		PaddingRight = UDim.new(0, 5),
+	})
+
+	new("UIListLayout", Sidebar, {
+		FillDirection = Enum.FillDirection.Vertical,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Top,
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+
+	-- TOP BAR (DRAG + MINIMIZE + CLOSE)
+	local TopBar = new("Frame", Main, {
+		Name = "TopControls",
+		Position = UDim2.fromScale(0.28, 0.015),
+		Size = UDim2.fromScale(0.695, 0.07),
+		BackgroundTransparency = 1,
+		Active = true,
+		ZIndex = 20,
+	})
+
+	new("TextLabel", TopBar, {
+		Name = "HeaderDragTitle",
+		Position = UDim2.fromScale(0, 0),
+		Size = UDim2.new(1, -46, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "DRAG",
+		TextColor3 = C.MUTED,
+		TextSize = 9,
+		Font = Enum.Font.GothamBold,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 20,
+	})
+
+	local function makeTopBtn(text, rightOff)
+		local b = new("TextButton", TopBar, {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -rightOff, 0.5, 0),
+			Size = UDim2.fromOffset(18, 18),
+			BackgroundColor3 = C.PANEL2,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = C.WHITE,
+			TextSize = 12,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			ZIndex = 21,
+		})
+		round(b, 5)
+		local st = new("UIStroke", b, {
+			Color = C.ACCENT,
+			Thickness = 1,
+			Transparency = 0.25,
+		})
+		addShimmer(st, 1.6, 0.0)
+		applyBindableHoverSize(b, 1.1, 0.9)
+		return b
+	end
+
+	local minBtn = makeTopBtn("−", 22)
+	local closeTopBtn = makeTopBtn("×", 0)
+
+	-- RESIZE HANDLE
+	local resizeHandle = new("TextButton", Main, {
+		Name = "ResizeHandle",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -2, 1, -2),
+		Size = UDim2.fromOffset(20, 20),
+		BackgroundColor3 = C.PANEL2,
+		BorderSizePixel = 0,
+		Text = "◢",
+		TextColor3 = C.ACCENT,
+		TextSize = 11,
+		Font = Enum.Font.GothamBold,
+		AutoButtonColor = false,
+		ZIndex = 30,
+	})
+	round(resizeHandle, 5)
+	applyBindableHoverSize(resizeHandle, 1.1, 0.92)
+
+	-- CONTENT AREA
+	local Content = new("Frame", Main, {
+		Name = "Content",
+		Position = UDim2.fromScale(0.28, 0.095),
+		Size = UDim2.fromScale(0.695, 0.875),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+	})
+
+	local Pages = {}
+	local NavButtons = {}
+
+	local function createNavigation(name, order)
+		local button = new("TextButton", Sidebar, {
+			Name = name .. "Button",
+			Size = UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+			Text = name,
+			TextColor3 = C.WHITE,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			LayoutOrder = order,
+			AutoButtonColor = false,
+		})
+		round(button, 8)
+		applyBindableHoverSize(button, 1.03, 0.96)
+		NavButtons[name] = button
+		return button
+	end
+
+	createNavigation("Donasi", 1)
+	createNavigation("Spam", 2)
+	createNavigation("Setting", 3)
+
+	local function createPage(name)
+		local page = new("ScrollingFrame", Content, {
+			Name = name,
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = C.ACCENT,
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			Visible = false,
+		})
+
+		new("UIPadding", page, {
+			PaddingBottom = UDim.new(0, 18),
+			PaddingRight = UDim.new(0, 4),
+		})
+
+		new("UIListLayout", page, {
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		})
+
+		Pages[name] = page
+		return page
+	end
+
+	local DonasiPage = createPage("Donasi")
+	local SpamPage = createPage("Spam")
+	local SettingPage = createPage("Setting")
+
+	local function switchPage(name)
+		currentPage = name
+		for pageName, page in pairs(Pages) do
+			page.Visible = pageName == currentPage
+		end
+		for buttonName, button in pairs(NavButtons) do
+			local active = buttonName == currentPage
+			button.BackgroundColor3 = active and C.PANEL2 or C.PANEL
+			button.TextColor3 = active and C.ACCENT or C.WHITE
+		end
+	end
+
+	for name, button in pairs(NavButtons) do
+		button.Activated:Connect(function()
+			switchPage(name)
+		end)
+	end
+
+	local function makeTag(parent, text)
+		local bar = new("Frame", parent, {
+			Size = UDim2.new(1, 0, 0, 26),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+		})
+		round(bar, 8)
+		local lbl = new("TextLabel", bar, {
+			Size = UDim2.fromScale(0.94, 1),
+			Position = UDim2.fromScale(0.03, 0),
+			BackgroundTransparency = 1,
+			Text = text,
+			TextColor3 = C.ACCENT,
+			TextSize = 10,
+			Font = Enum.Font.GothamBlack,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		addShimmer(lbl, 1.8, 0.0)
+		return lbl
+	end
+
+	local function makeRow(parent, title, value)
+		local row = new("Frame", parent, {
+			Size = UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+		})
+		round(row, 8)
+
+		local tLbl = label(row, title, UDim2.new(0.42, 0, 1, 0), C.MUTED)
+		tLbl.Position = UDim2.fromScale(0.04, 0)
+		tLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+		local valueLabel = label(row, value or "", UDim2.new(0.52, 0, 1, 0), C.AMBER, Enum.Font.GothamBold)
+		valueLabel.Position = UDim2.fromScale(0.44, 0)
+		valueLabel.TextXAlignment = Enum.TextXAlignment.Right
+		valueLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+		return valueLabel
+	end
+
+	local function makeButton(parent, text, textColor, size)
+		local button = new("TextButton", parent, {
+			Size = size or UDim2.new(1, 0, 0, 30),
+			BackgroundColor3 = C.PANEL2,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = textColor or C.ACCENT,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+		})
+		round(button, 8)
+		applyBindableHoverSize(button, 1.03, 0.96)
+		return button
+	end
+
+	local function makeInput(parent, placeholder, height)
+		local input = new("TextBox", parent, {
+			Size = UDim2.new(1, 0, 0, height or 30),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+			Text = "",
+			PlaceholderText = placeholder,
+			PlaceholderColor3 = C.MUTED,
+			TextColor3 = C.WHITE,
+			TextSize = 10,
+			Font = Enum.Font.Code,
+			ClearTextOnFocus = false,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		round(input, 8)
+		new("UIPadding", input, {
+			PaddingLeft = UDim.new(0, 8),
+			PaddingRight = UDim.new(0, 8),
+		})
+		return input
+	end
+
+	-- ==================== TAB: DONASI ====================
+	makeTag(DonasiPage, "PRODUK")
+	local statusValue = makeRow(DonasiPage, "Status", "Memuat...")
+	local selectedValue = makeRow(DonasiPage, "Dipilih", "Belum dipilih")
+
+	local buyButtons = new("Frame", DonasiPage, {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundTransparency = 1,
+	})
+	new("UIListLayout", buyButtons, {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+
+	local buyButton = makeButton(buyButtons, "Beli", C.GREEN, UDim2.new(0.5, -3, 1, 0))
+	local cancelButton = makeButton(buyButtons, "Batal pilih", C.RED, UDim2.new(0.5, -3, 1, 0))
+
+	makeTag(DonasiPage, "DAFTAR PRODUK")
+	local searchBox = makeInput(DonasiPage, "Cari nama / ID / GamePass...", 30)
+
+	local sorting = new("Frame", DonasiPage, {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = C.PANEL,
+		BorderSizePixel = 0,
+	})
+	round(sorting, 8)
+
+	local sortPriceUp = makeButton(sorting, "Harga ↑", C.ACCENT, UDim2.new(0.32, 0, 1, -6))
+	sortPriceUp.Position = UDim2.new(0.015, 0, 0, 3)
+
+	local sortPriceDown = makeButton(sorting, "Harga ↓", C.MUTED, UDim2.new(0.32, 0, 1, -6))
+	sortPriceDown.Position = UDim2.new(0.34, 0, 0, 3)
+	sortPriceDown.BackgroundColor3 = C.PANEL
+
+	local sortName = makeButton(sorting, "Nama", C.MUTED, UDim2.new(0.32, 0, 1, -6))
+	sortName.Position = UDim2.new(0.665, 0, 0, 3)
+	sortName.BackgroundColor3 = C.PANEL
+
+	local productList = new("ScrollingFrame", DonasiPage, {
+		Name = "ProductList",
+		Size = UDim2.new(1, 0, 0, 160),
+		BackgroundColor3 = C.PANEL,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = C.ACCENT,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+	})
+	round(productList, 8)
+	new("UIPadding", productList, {
+		PaddingLeft = UDim.new(0, 4),
+		PaddingRight = UDim.new(0, 4),
+		PaddingTop = UDim.new(0, 4),
+		PaddingBottom = UDim.new(0, 4),
+	})
+	new("UIListLayout", productList, {
+		Padding = UDim.new(0, 5),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+
+	local reloadButton = makeButton(DonasiPage, "Scan Ulang Produk & GamePass", C.ACCENT)
+	local productCount = makeRow(DonasiPage, "Total item", "0")
+	local selectedDescription = makeRow(DonasiPage, "Jenis produk", "-")
+
+	-- ==================== TAB: SPAM ====================
+	makeTag(SpamPage, "PEMBELIAN MANUAL")
+	local spamSelected = makeRow(SpamPage, "Dipilih", "Belum dipilih")
+	local spamSent = makeRow(SpamPage, "Prompt dipanggil", "0")
+
+	local modeButton = makeButton(SpamPage, "Mode manual : OFF", C.MUTED)
+	local intervalInput = makeInput(SpamPage, "Jeda minimal (detik)", 30)
+	intervalInput.Text = tostring(CONFIG.MIN_PROMPT_INTERVAL)
+
+	local limitInput = makeInput(SpamPage, "Batas prompt (0 = tanpa batas)", 30)
+	limitInput.Text = tostring(CONFIG.DEFAULT_LIMIT)
+
+	local spamBuyButton = makeButton(SpamPage, "Beli 1x", C.GREEN)
+
+	local spamButtons = new("Frame", SpamPage, {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundTransparency = 1,
+	})
+	new("UIListLayout", spamButtons, {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 6),
+	})
+
+	local resetCountButton = makeButton(spamButtons, "Reset", C.AMBER, UDim2.new(0.5, -3, 1, 0))
+	local stopButton = makeButton(spamButtons, "Stop", C.RED, UDim2.new(0.5, -3, 1, 0))
+
+	local spamStatus = makeRow(SpamPage, "Status", "Siap")
+
+	local spamNote = new("Frame", SpamPage, {
+		Size = UDim2.new(1, 0, 0, 48),
+		BackgroundColor3 = C.PANEL,
+		BorderSizePixel = 0,
+	})
+	round(spamNote, 8)
+	local sNoteLbl = label(spamNote, "Mode ini memicu RemoteEvent pembelian bawaan game secara manual saat tombol ditekan.", UDim2.new(1, -12, 1, -8), C.MUTED)
+	sNoteLbl.Position = UDim2.fromOffset(6, 4)
+	sNoteLbl.TextSize = 9
+	sNoteLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+	-- ==================== TAB: SETTING ====================
+	makeTag(SettingPage, "REMOTE PEMBELIAN")
+	local remoteNameInput = makeInput(SettingPage, "Nama RemoteEvent beli...", 30)
+	remoteNameInput.Text = purchaseRemoteName
+	local autoRemoteBtn = makeButton(SettingPage, "Auto-Cari Remote Beli", C.GREEN)
+
+	makeTag(SettingPage, "SCAN & ID MANUAL")
+	local scanPassBtn = makeButton(SettingPage, "Scan Semua GamePass", C.GREEN)
+	local idTypeButton = makeButton(SettingPage, "Jenis ID : GamePass", C.ACCENT)
+	local manualIdInput = makeInput(SettingPage, "Masukkan Product / GamePass ID...", 30)
+	local addIdButton = makeButton(SettingPage, "Tambahkan ID", C.GREEN)
+	local checkPassButton = makeButton(SettingPage, "Periksa kepemilikan GamePass", C.ACCENT)
+	local passStatus = makeRow(SettingPage, "GamePass diperiksa", "0")
+
+	makeTag(SettingPage, "SETTING")
+	local closeButton = makeButton(SettingPage, "Tutup Donation Panel", C.RED)
+
+	-- ==================== LOGIC ====================
+	local function notifyStatus(text)
+		statusValue.Text = text
+		spamStatus.Text = text
+	end
+
+	local function findItem(id, kind)
+		for _, item in ipairs(catalog) do
+			if item.id == id and item.kind == kind then
+				return item
+			end
+		end
+		return nil
+	end
+
+	local function updateSelection()
+		if selected then
+			selectedValue.Text = selected.name
+			selectedDescription.Text = selected.kind
+			spamSelected.Text = selected.name
+		else
+			selectedValue.Text = "Belum dipilih"
+			selectedDescription.Text = "-"
+			spamSelected.Text = "Belum dipilih"
+		end
+	end
+
+	local function refreshCounters()
+		productCount.Text = tostring(#catalog)
+		spamSent.Text = tostring(promptCount)
+	end
+
+	local function fetchItem(id, kind, prefill)
+		id = tonumber(id)
+		if not id or id <= 0 then return nil, "ID tidak valid" end
+		local existingItem = findItem(id, kind)
+		if existingItem then return existingItem end
+
+		local itemName = prefill and prefill.name or nil
+		local itemPrice = prefill and prefill.price or nil
+		local itemForSale = prefill and prefill.forSale
+
+		if not itemName then
+			local infoType = kind == "GamePass" and Enum.InfoType.GamePass or Enum.InfoType.Product
+			local success, info = pcall(function()
+				return MarketplaceService:GetProductInfoAsync(id, infoType)
+			end)
+			if not success or not info then return nil, "Produk tidak ditemukan" end
+			itemName = info.Name or "Unknown Product"
+			itemPrice = tonumber(info.PriceInRobux) or 0
+			itemForSale = info.IsForSale ~= false
+		end
+
+		local item = {
+			id = id,
+			kind = kind,
+			name = itemName,
+			price = tonumber(itemPrice) or 0,
+			forSale = itemForSale ~= false,
+			owned = false,
+			checking = false,
+		}
+
+		if kind == "GamePass" then
+			item.checking = true
+			local ownSuccess, owns = pcall(function()
+				return MarketplaceService:UserOwnsGamePassAsync(Player.UserId, id)
+			end)
+			item.checking = false
+			item.owned = ownSuccess and owns == true
+		end
+
+		table.insert(catalog, item)
+		return item
+	end
+
+	local function checkGamePass(item)
+		if not item or item.kind ~= "GamePass" then return end
+		item.checking = true
+		local success, owns = pcall(function()
+			return MarketplaceService:UserOwnsGamePassAsync(Player.UserId, item.id)
+		end)
+		item.checking = false
+		if success then item.owned = owns end
+	end
+
+	local function clearList()
+		for _, child in ipairs(productList:GetChildren()) do
+			if child:IsA("Frame") then child:Destroy() end
+		end
+	end
+
+	local function getFilteredItems()
+		local result = {}
+		for _, item in ipairs(catalog) do
+			local query = string.lower(searchText)
+			if query == ""
+				or string.find(string.lower(item.name), query, 1, true)
+				or string.find(tostring(item.id), query, 1, true)
+				or string.find(string.lower(item.kind), query, 1, true) then
+				table.insert(result, item)
+			end
+		end
+
+		table.sort(result, function(a, b)
+			if sortMode == "priceUp" then
+				if a.price == b.price then return a.name < b.name end
+				return a.price < b.price
+			elseif sortMode == "priceDown" then
+				if a.price == b.price then return a.name < b.name end
+				return a.price > b.price
+			end
+			return string.lower(a.name) < string.lower(b.name)
+		end)
+
+		return result
+	end
+
+	local function refreshList()
+		clearList()
+		local items = getFilteredItems()
+
+		for index, item in ipairs(items) do
+			local isSelected = selectedId == item.id and selected and selected.kind == item.kind
+
+			local row = new("Frame", productList, {
+				Name = "Product_" .. tostring(item.id),
+				Size = UDim2.new(1, -4, 0, 40),
+				BackgroundColor3 = isSelected and C.PANEL2 or C.BG,
+				BorderSizePixel = 0,
+				LayoutOrder = index,
+			})
+			round(row, 8)
+
+			local button = new("TextButton", row, {
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				Text = "",
+				AutoButtonColor = false,
+			})
+
+			local name = label(button, item.name, UDim2.new(0.92, 0, 0, 16), isSelected and C.GREEN or C.WHITE, Enum.Font.GothamBold)
+			name.Position = UDim2.fromOffset(8, 4)
+			name.TextXAlignment = Enum.TextXAlignment.Left
+			name.TextWrapped = false
+			name.TextTruncate = Enum.TextTruncate.AtEnd
+
+			local ownershipText = ""
+			if item.kind == "GamePass" then
+				if item.checking then ownershipText = "Memeriksa..."
+				elseif item.owned then ownershipText = "GAMEPASS • DIMILIKI"
+				elseif not item.forSale then ownershipText = "GAMEPASS • OFF"
+				else ownershipText = "GAMEPASS" end
+			else
+				ownershipText = "DEV PRODUCT"
+			end
+
+			local details = label(
+				button,
+				tostring(item.price) .. " R$ • ID " .. tostring(item.id) .. " • " .. ownershipText,
+				UDim2.new(0.92, 0, 0, 14),
+				item.owned and C.GREEN or (item.kind == "GamePass" and C.ACCENT or C.AMBER)
+			)
+			details.Position = UDim2.fromOffset(8, 21)
+			details.TextXAlignment = Enum.TextXAlignment.Left
+			details.TextSize = 8
+			details.TextWrapped = false
+			details.TextTruncate = Enum.TextTruncate.AtEnd
+
+			button.Activated:Connect(function()
+				selected = item
+				selectedId = item.id
+				updateSelection()
+				refreshList()
+				notifyStatus("Produk dipilih")
+			end)
+		end
+
+		refreshCounters()
+	end
+
+	local function addCatalogItem(id, kind)
+		local item, err = fetchItem(id, kind)
+		if not item then
+			notifyStatus(err or "Gagal memuat produk")
+			return false
+		end
+		if not selected then
+			selected = item
+			selectedId = item.id
+		end
+		updateSelection()
+		refreshList()
+		notifyStatus("Produk ditambahkan")
+		return true
+	end
+
+	-- ==================== AUTO-CARI REMOTE PEMBELIAN ====================
+	local function scanPurchaseRemotes()
+		table.clear(foundPurchaseRemotes)
+		local seen = {}
+		local roots = {ReplicatedStorage, Workspace}
+
+		for _, root in ipairs(roots) do
+			for _, obj in ipairs(root:GetDescendants()) do
+				if (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) and not seen[obj] then
+					seen[obj] = true
+					local lowName = string.lower(obj.Name)
+					local lowPath = string.lower(obj:GetFullName())
+
+					local ignored = false
+					for _, bad in ipairs(IGNORE_KEYWORDS) do
+						if string.find(lowName, bad, 1, true) then
+							ignored = true
+							break
+						end
+					end
+
+					if not ignored then
+						local score = 0
+						for _, rule in ipairs(PURCHASE_KEYWORDS) do
+							if string.find(lowName, rule.key, 1, true) then
+								score += rule.score
+							elseif string.find(lowPath, rule.key, 1, true) then
+								score += math.max(1, math.floor(rule.score / 2))
+							end
+						end
+
+						if score > 0 then
+							table.insert(foundPurchaseRemotes, {remote = obj, score = score})
+						end
+					end
+				end
+			end
+		end
+
+		table.sort(foundPurchaseRemotes, function(a, b)
+			if a.score ~= b.score then return a.score > b.score end
+			return a.remote.Name < b.remote.Name
+		end)
+
+		return #foundPurchaseRemotes
+	end
+
+	local function selectNextPurchaseRemote(rescan)
+		if rescan or #foundPurchaseRemotes == 0 then
+			scanPurchaseRemotes()
+			foundRemoteIdx = 0
+		end
+
+		if #foundPurchaseRemotes == 0 then
+			notifyStatus("Remote beli tidak ditemukan")
+			return nil
+		end
+
+		foundRemoteIdx = (foundRemoteIdx % #foundPurchaseRemotes) + 1
+		local picked = foundPurchaseRemotes[foundRemoteIdx].remote
+		purchaseRemoteName = picked.Name
+		remoteNameInput.Text = picked.Name
+		notifyStatus(picked.Name .. " (" .. foundRemoteIdx .. "/" .. #foundPurchaseRemotes .. ")")
+		return picked
+	end
+
+	local function findPurchaseRemote()
+		local targetName = trim(purchaseRemoteName)
+		if targetName ~= "" and targetName ~= "NamaRemoteBeli" then
+			local r = ReplicatedStorage:FindFirstChild(targetName, true)
+				or Workspace:FindFirstChild(targetName, true)
+			if r and (r:IsA("RemoteEvent") or r:IsA("RemoteFunction")) then
+				return r
+			end
+		end
+
+		if #foundPurchaseRemotes == 0 then
+			scanPurchaseRemotes()
+		end
+		if #foundPurchaseRemotes > 0 then
+			local idx = math.clamp(foundRemoteIdx, 1, #foundPurchaseRemotes)
+			local picked = foundPurchaseRemotes[idx].remote
+			purchaseRemoteName = picked.Name
+			remoteNameInput.Text = picked.Name
+			return picked
+		end
+		return nil
+	end
+
+	local function promptPurchase(item)
+		if not item then notifyStatus("Pilih produk dulu"); return end
+		if not item.forSale then notifyStatus("Tidak dijual"); return end
+		if item.kind == "GamePass" and item.owned then notifyStatus("Sudah dimiliki"); return end
+
+		local productId = tonumber(item.id)
+		if not productId or productId <= 0 then notifyStatus("ID tidak valid"); return end
+
+		if promptInterval > 0 then
+			local elapsed = os.clock() - lastPrompt
+			local remaining = promptInterval - elapsed
+			if remaining > 0 then
+				notifyStatus("Tunggu " .. string.format("%.1f", remaining) .. " dtk")
+				return
+			end
+		end
+
+		if maxPromptCount > 0 and promptCount >= maxPromptCount then
+			notifyStatus("Batas tercapai")
+			return
+		end
+
+		local remote = findPurchaseRemote()
+		if not remote then notifyStatus("Remote tidak ditemukan"); return end
+
+		lastPrompt = os.clock()
+		promptCount += 1
+		refreshCounters()
+		notifyStatus("Call: " .. remote.Name)
+
+		local success, err = pcall(function()
+			if remote:IsA("RemoteEvent") then
+				remote:FireServer(productId, item.kind)
+			elseif remote:IsA("RemoteFunction") then
+				task.spawn(function()
+					pcall(function()
+						remote:InvokeServer(productId, item.kind)
+					end)
+				end)
+			end
+		end)
+
+		if not success then
+			local errMsg = tostring(err):gsub("^.-:%d+:%s*", "")
+			notifyStatus("Err: " .. string.sub(errMsg, 1, 24))
+			warn("[AldyDonationPanel] Remote error:", err)
+		end
+	end
+
+	-- ==================== SCAN SEMUA GAMEPASS ====================
+	local function httpGetBody(url)
+		local reqFunc = (typeof(request) == "function" and request)
+			or (typeof(http_request) == "function" and http_request)
+			or (syn and syn.request)
+			or (http and http.request)
+
+		if reqFunc then
+			local ok, res = pcall(reqFunc, {Url = url, Method = "GET"})
+			if ok and res and (res.Body or res.body) then
+				return res.Body or res.body
+			end
+		end
+
+		local ok2, body2 = pcall(function()
+			return game:HttpGet(url)
+		end)
+		if ok2 and type(body2) == "string" and #body2 > 0 then
+			return body2
+		end
+		return nil
+	end
+
+	local function scanAllGamePasses()
+		notifyStatus("Scan GamePass...")
+		local foundCount = 0
+		local seen = {}
+
+		local universeId = game.GameId
+		if universeId and universeId > 0 then
+			local cursor = ""
+			local pageLimit = 0
+
+			while pageLimit < 10 do
+				pageLimit += 1
+				local url = "https://games.roblox.com/v1/games/" .. tostring(universeId) .. "/game-passes?limit=100&sortOrder=Asc"
+				if cursor ~= "" then
+					url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
+				end
+
+				local raw = httpGetBody(url)
+				if not raw then break end
+
+				local decOk, decoded = pcall(function()
+					return HttpService:JSONDecode(raw)
+				end)
+				if not decOk or type(decoded) ~= "table" or type(decoded.data) ~= "table" then break end
+
+				for _, gp in ipairs(decoded.data) do
+					local gpId = tonumber(gp.id)
+					if gpId and gpId > 0 and not seen[gpId] then
+						seen[gpId] = true
+						local item = fetchItem(gpId, "GamePass", {
+							name = gp.name or gp.displayName,
+							price = gp.price or 0,
+							forSale = gp.price ~= nil,
+						})
+						if item then foundCount += 1 end
+					end
+				end
+
+				refreshList()
+				if decoded.nextPageCursor and decoded.nextPageCursor ~= "" then
+					cursor = decoded.nextPageCursor
+					task.wait(0.1)
+				else
+					break
+				end
+			end
+		end
+
+		if foundCount == 0 then
+			local roots = {ReplicatedStorage, Workspace, pg}
+			local candidateIds = {}
+
+			for _, root in ipairs(roots) do
+				for _, obj in ipairs(root:GetDescendants()) do
+					local lowName = string.lower(obj.Name)
+					if (obj:IsA("IntValue") or obj:IsA("NumberValue"))
+						and (string.find(lowName, "pass", 1, true) or string.find(lowName, "gp", 1, true)) then
+						local val = tonumber(obj.Value)
+						if val and val > 10000 and not seen[val] then
+							seen[val] = true
+							table.insert(candidateIds, val)
+						end
+					end
+
+					for attrName, attrVal in pairs(obj:GetAttributes()) do
+						if string.find(string.lower(attrName), "pass", 1, true) then
+							local val = tonumber(attrVal)
+							if val and val > 10000 and not seen[val] then
+								seen[val] = true
+								table.insert(candidateIds, val)
+							end
+						end
+					end
+				end
+			end
+
+			for _, gpId in ipairs(candidateIds) do
+				local item = fetchItem(gpId, "GamePass")
+				if item then
+					foundCount += 1
+					refreshList()
+				end
+				task.wait(0.05)
+			end
+		end
+
+		for _, id in ipairs(CONFIG.GAMEPASS_IDS) do
+			local gpId = tonumber(id)
+			if gpId and not seen[gpId] then
+				seen[gpId] = true
+				local item = fetchItem(gpId, "GamePass")
+				if item then foundCount += 1 end
+			end
+		end
+
+		refreshList()
+		notifyStatus(tostring(foundCount) .. " GamePass dimuat")
+	end
+
+	local function loadDeveloperProducts()
+		notifyStatus("Memuat Dev Product...")
+		local success, pages = pcall(function()
+			return MarketplaceService:GetDeveloperProductsAsync()
+		end)
+		if not success or not pages then return 0 end
+
+		local total = 0
+		local seen = {}
+
+		while true do
+			local pageSuccess, page = pcall(function() return pages:GetCurrentPage() end)
+			if pageSuccess and page then
+				for _, data in ipairs(page) do
+					local id = tonumber(data.ProductId or data.ProductID or data.Id)
+					if id and not seen[id] then
+						seen[id] = true
+						if total < CONFIG.MAX_PRODUCTS then
+							local item = fetchItem(id, "DeveloperProduct", {
+								name = data.Name,
+								price = data.PriceInRobux or 0,
+								forSale = true,
+							})
+							if item then total += 1 end
+						end
+					end
+				end
+			end
+			if total >= CONFIG.MAX_PRODUCTS or pages.IsFinished then break end
+			local nextSuccess = pcall(function() pages:AdvanceToNextPageAsync() end)
+			if not nextSuccess then break end
+		end
+
+		refreshList()
+		return total
+	end
+
+	local function loadAllCatalog()
+		if loading then return end
+		loading = true
+		task.spawn(function()
+			local prodTotal = loadDeveloperProducts()
+			scanAllGamePasses()
+			loading = false
+			refreshList()
+			notifyStatus(tostring(#catalog) .. " item (" .. tostring(prodTotal) .. " DP)")
+		end)
+	end
+
+	local function checkAllGamePasses()
+		local passes = {}
+		for _, item in ipairs(catalog) do
+			if item.kind == "GamePass" then table.insert(passes, item) end
+		end
+		if #passes == 0 then notifyStatus("Belum ada GamePass"); return end
+
+		task.spawn(function()
+			local checked = 0
+			for _, item in ipairs(passes) do
+				checkGamePass(item)
+				checked += 1
+				passStatus.Text = checked .. "/" .. #passes
+				refreshList()
+				task.wait(0.1)
+			end
+			notifyStatus("Cek GamePass selesai")
+		end)
+	end
+
+	local function updateManualMode()
+		modeButton.Text = manualMode and "Mode manual : ON" or "Mode manual : OFF"
+		modeButton.TextColor3 = manualMode and C.GREEN or C.MUTED
+		spamBuyButton.TextColor3 = manualMode and C.GREEN or C.MUTED
+	end
+
+	local manualKind = "GamePass"
+
+	remoteNameInput.FocusLost:Connect(function()
+		purchaseRemoteName = trim(remoteNameInput.Text)
+		notifyStatus(findPurchaseRemote() and "Remote ditemukan" or "Remote belum ada")
+	end)
+
+	autoRemoteBtn.Activated:Connect(function()
+		selectNextPurchaseRemote(#foundPurchaseRemotes == 0)
+	end)
+
+	scanPassBtn.Activated:Connect(function()
+		if loading then notifyStatus("Sedang scan..."); return end
+		loading = true
+		task.spawn(function()
+			scanAllGamePasses()
+			loading = false
+		end)
+	end)
+
+	idTypeButton.Activated:Connect(function()
+		if manualKind == "GamePass" then
+			manualKind = "DeveloperProduct"
+			idTypeButton.Text = "Jenis ID : Developer Product"
+		else
+			manualKind = "GamePass"
+			idTypeButton.Text = "Jenis ID : GamePass"
+		end
+	end)
+
+	addIdButton.Activated:Connect(function()
+		local id = tonumber(trim(manualIdInput.Text))
+		if not id or id <= 0 then notifyStatus("ID tidak valid"); return end
+		if addCatalogItem(id, manualKind) then manualIdInput.Text = "" end
+	end)
+
+	checkPassButton.Activated:Connect(checkAllGamePasses)
+	buyButton.Activated:Connect(function() promptPurchase(selected) end)
+
+	spamBuyButton.Activated:Connect(function()
+		if not manualMode then spamStatus.Text = "Aktifkan mode dulu"; return end
+		if not selected then spamStatus.Text = "Pilih produk dulu"; return end
+		promptPurchase(selected)
+	end)
+
+	cancelButton.Activated:Connect(function()
+		selected = nil
+		selectedId = nil
+		updateSelection()
+		refreshList()
+		notifyStatus("Pilihan dibatalkan")
+	end)
+
+	modeButton.Activated:Connect(function()
+		manualMode = not manualMode
+		updateManualMode()
+	end)
+
+	intervalInput.FocusLost:Connect(function()
+		local value = tonumber(intervalInput.Text) or 0
+		promptInterval = math.clamp(value, 0, 60)
+		intervalInput.Text = tostring(promptInterval)
+		notifyStatus("Jeda: " .. tostring(promptInterval) .. " dtk")
+	end)
+
+	limitInput.FocusLost:Connect(function()
+		local value = tonumber(limitInput.Text) or CONFIG.DEFAULT_LIMIT
+		maxPromptCount = math.max(0, math.floor(value))
+		limitInput.Text = tostring(maxPromptCount)
+		notifyStatus("Batas diperbarui")
+	end)
+
+	resetCountButton.Activated:Connect(function()
+		promptCount = 0
+		refreshCounters()
+		spamStatus.Text = "Hitungan direset"
+	end)
+
+	stopButton.Activated:Connect(function()
+		manualMode = false
+		updateManualMode()
+		spamStatus.Text = "Mode dihentikan"
+	end)
+
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		searchText = searchBox.Text
+		refreshList()
+	end)
+
+	local function updateSortVisuals()
+		sortPriceUp.BackgroundColor3 = sortMode == "priceUp" and C.PANEL2 or C.PANEL
+		sortPriceUp.TextColor3 = sortMode == "priceUp" and C.ACCENT or C.MUTED
+		sortPriceDown.BackgroundColor3 = sortMode == "priceDown" and C.PANEL2 or C.PANEL
+		sortPriceDown.TextColor3 = sortMode == "priceDown" and C.ACCENT or C.MUTED
+		sortName.BackgroundColor3 = sortMode == "name" and C.PANEL2 or C.PANEL
+		sortName.TextColor3 = sortMode == "name" and C.ACCENT or C.MUTED
+	end
+
+	sortPriceUp.Activated:Connect(function() sortMode = "priceUp"; updateSortVisuals(); refreshList() end)
+	sortPriceDown.Activated:Connect(function() sortMode = "priceDown"; updateSortVisuals(); refreshList() end)
+	sortName.Activated:Connect(function() sortMode = "name"; updateSortVisuals(); refreshList() end)
+
+	reloadButton.Activated:Connect(function()
+		if loading then notifyStatus("Sedang memuat..."); return end
+		catalog = {}
+		selected = nil
+		selectedId = nil
+		updateSelection()
+		refreshList()
+		selectNextPurchaseRemote(true)
+		loadAllCatalog()
+	end)
+
+	local gpConn = MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, gamePassId, wasPurchased)
+		if player ~= Player then return end
+		promptBusy = false
+		local item = findItem(gamePassId, "GamePass")
+		if item then
+			if wasPurchased then
+				checkGamePass(item)
+				notifyStatus("GamePass dibeli")
+			else
+				notifyStatus("Dibatalkan")
+			end
+		end
+		refreshList()
+	end)
+
+	local prodConn = MarketplaceService.PromptProductPurchaseFinished:Connect(function(userId, _, wasPurchased)
+		if userId ~= Player.UserId then return end
+		promptBusy = false
+		notifyStatus(wasPurchased and "Berhasil dibeli" or "Dibatalkan")
+	end)
+
+	-- ==================== MINIMIZE, CLOSE (ZOOM OUT), DRAG & RESIZE ====================
+	local normalSize = Main.Size
+	local normalMinSize = sizeConstraint.MinSize
+	local normalMaxSize = sizeConstraint.MaxSize
+
+	local function setMinState(state)
+		isMinimized = state
+		if isMinimized then
+			normalSize = Main.Size
+			normalMinSize = sizeConstraint.MinSize
+			normalMaxSize = sizeConstraint.MaxSize
+			sizeConstraint.MinSize = Vector2.new(160, 28)
+			sizeConstraint.MaxSize = Vector2.new(320, 38)
+			Main.Size = UDim2.fromScale(0.214, 0.06)
+			Sidebar.Visible = false
+			Content.Visible = false
+			resizeHandle.Visible = false
+			TopBar.Position = UDim2.fromScale(0.04, 0)
+			TopBar.Size = UDim2.fromScale(0.92, 1)
+			minBtn.Text = "+"
+		else
+			sizeConstraint.MinSize = normalMinSize
+			sizeConstraint.MaxSize = normalMaxSize
+			Main.Size = normalSize
+			Sidebar.Visible = true
+			Content.Visible = true
+			resizeHandle.Visible = true
+			TopBar.Position = UDim2.fromScale(0.28, 0.015)
+			TopBar.Size = UDim2.fromScale(0.695, 0.07)
+			minBtn.Text = "−"
+		end
+	end
+
+	minBtn.MouseButton1Click:Connect(function() setMinState(not isMinimized) end)
+
+	local function zoomInMenu()
+		mainZoom.Scale = 0.65
+		TweenService:Create(mainZoom, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+	end
+
+	local function zoomOutAndClose()
+		if closing then return end
+		closing = true
+		catalog = {}
+		selected = nil
+		local tw = TweenService:Create(mainZoom, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0.65})
+		tw:Play()
+		tw.Completed:Connect(function()
+			if Gui and Gui.Parent then Gui:Destroy() end
+		end)
+	end
+
+	closeTopBtn.MouseButton1Click:Connect(zoomOutAndClose)
+	closeButton.Activated:Connect(zoomOutAndClose)
+
+	local draggingHeader = false
+	local dragStartPos = Vector2.zero
+	local mainStartPos = UDim2.new()
+	local resizingWindow = false
+	local resizeStartPos = Vector2.zero
+	local mainStartAbsSize = Vector2.new(250, 260)
+
+	local function beginDrag(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			draggingHeader = true
+			dragStartPos = Vector2.new(inp.Position.X, inp.Position.Y)
+			mainStartPos = Main.Position
+		end
+	end
+	TopBar.InputBegan:Connect(beginDrag)
+	Sidebar.InputBegan:Connect(beginDrag)
+
+	resizeHandle.InputBegan:Connect(function(inp)
+		if isMinimized then return end
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			resizingWindow = true
+			resizeStartPos = Vector2.new(inp.Position.X, inp.Position.Y)
+			mainStartAbsSize = Main.AbsoluteSize
+		end
+	end)
+
+	local inputChangedConn = UserInputService.InputChanged:Connect(function(inp)
+		if not Gui or not Gui.Parent then return end
+		if inp.UserInputType ~= Enum.UserInputType.MouseMovement and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+		local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+		local curPos = Vector2.new(inp.Position.X, inp.Position.Y)
+
+		if draggingHeader then
+			local delta = curPos - dragStartPos
+			Main.Position = UDim2.new(
+				math.clamp(mainStartPos.X.Scale + delta.X / math.max(vp.X, 1), 0.1, 0.9),
+				mainStartPos.X.Offset,
+				math.clamp(mainStartPos.Y.Scale + delta.Y / math.max(vp.Y, 1), 0.08, 0.92),
+				mainStartPos.Y.Offset
+			)
+		elseif resizingWindow and not isMinimized then
+			local delta = (curPos - resizeStartPos) * 2
+			local targetW = math.clamp(mainStartAbsSize.X + delta.X, sizeConstraint.MinSize.X, math.min(sizeConstraint.MaxSize.X, vp.X * 0.96))
+			local targetH = math.clamp(mainStartAbsSize.Y + delta.Y, sizeConstraint.MinSize.Y, math.min(sizeConstraint.MaxSize.Y, vp.Y * 0.94))
+			local newSize = UDim2.fromScale(targetW / math.max(vp.X, 1), targetH / math.max(vp.Y, 1))
+			Main.Size = newSize
+			normalSize = newSize
+		end
+	end)
+
+	local inputEndedConn = UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			draggingHeader = false
+			resizingWindow = false
+		end
+	end)
+
+	local shimmerConn = RunService.RenderStepped:Connect(function(dt)
+		if not Gui or not Gui.Parent then return end
+		local clampedDt = math.min(math.max(dt, 0), 0.05)
+		for i = #shimmerEntries, 1, -1 do
+			local entry = shimmerEntries[i]
+			if entry.grad and entry.grad.Parent then
+				entry.phase = (entry.phase + clampedDt * entry.speed) % (math.pi * 2)
+				entry.grad.Offset = Vector2.new(math.sin(entry.phase) * 0.45, 0)
+			else
+				table.remove(shimmerEntries, i)
+			end
+		end
+	end)
+
+	Gui.Destroying:Connect(function()
+		if shimmerConn then shimmerConn:Disconnect() end
+		if inputChangedConn then inputChangedConn:Disconnect() end
+		if inputEndedConn then inputEndedConn:Disconnect() end
+		if gpConn then gpConn:Disconnect() end
+		if prodConn then prodConn:Disconnect() end
+	end)
+
+	updateSortVisuals()
+	updateManualMode()
+	updateSelection()
+	refreshCounters()
+	switchPage("Donasi")
+	zoomInMenu()
+	selectNextPurchaseRemote(true)
+	loadAllCatalog()
 end
 
 -- ============================================================
@@ -16818,6 +19331,8 @@ _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 		return {
 			{title = "COPY MAP (Aldybeee Fire)", description = "Save RBXL + Terrain + Script langsung.", buttonText = "OPEN", callback = function() launchCopyMap(); notify("COPY MAP TOGGLED.", "success") end},
 			{title = "REMOTE CONTROL", description = "Scan & Call Remote (Obsidian).", buttonText = "OPEN", callback = function() launchRemoteControl(); notify("REMOTE CONTROL TOGGLED.", "success") end},
+			{title = "CHAT PANEL", description = "Kirim pesan & import list chat (0s).", buttonText = "OPEN", callback = function() launchChatPanel(); notify("CHAT PANEL TOGGLED.", "success") end},
+			{title = "DONATION PANEL", description = "Scan DevProduct, GamePass & auto-cari remote beli.", buttonText = "OPEN", callback = function() launchDonationPanel(); notify("DONATION PANEL TOGGLED.", "success") end},
 			{title = "MAGNET PART", description = "Tarik & orbitkan part + lepas ayunan.", buttonText = "OPEN", callback = function() launchMagnetPart(); notify("MAGNET PART TOGGLED.", "success") end},
 			{title = "LASER & SPIN", description = "Laser kepala, glitch & spin badan.", buttonText = "OPEN", callback = function() if _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu then _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu() end end},
 			{title = "FLING PLAYER", description = "Fling via unanchored parts.", buttonText = "OPEN", callback = function() launchFlingGui(); notify("FLING GUI TOGGLED.", "success") end},
