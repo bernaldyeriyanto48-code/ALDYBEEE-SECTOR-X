@@ -14,9 +14,470 @@ local TextChatService = game:GetService("TextChatService")
 local SoundService = game:GetService("SoundService")
 local SXState: {[string]: any} = {}
 
+-- ==================== [ALDY SECTOR X - UNIFIED SECURITY & STEALTH] ====================
+local CoreGui = game:GetService("CoreGui")
+local ScriptContext = game:GetService("ScriptContext")
+local VirtualUser = game:GetService("VirtualUser")
+
+local SECURITY_CONFIG = {
+	ENABLE_WHITELIST = true, -- Sudah diaktifkan sesuai daftar kamu
+	ALLOWED_USER_IDS = {
+		1777876084,
+		9515148765,
+		9515150767,
+		9894475782,
+	},
+	ALLOWED_USERNAMES = {
+		"aldybeee",
+		"ntc0121",
+		"ntc0221",
+		"ntc0321",
+	},
+	RANDOM_NAME_LENGTH = 12,
+	USE_HIDDEN_CONTAINER = true,
+	ENABLE_ANTI_DETECT_HOOKS = true,
+	ENABLE_ANTI_ERROR_LOG = true,
+	ENABLE_ANTI_AFK = true,
+	PANIC_KEY = Enum.KeyCode.End,
+}
+
+-- 1. Cek Whitelist
+if SECURITY_CONFIG.ENABLE_WHITELIST then
+	local lp = Players.LocalPlayer
+	local allowed = false
+
+	for _, uid in ipairs(SECURITY_CONFIG.ALLOWED_USER_IDS) do
+		if lp.UserId == uid then
+			allowed = true
+			break
+		end
+	end
+
+	if not allowed then
+		local lowName = string.lower(lp.Name)
+		for _, uname in ipairs(SECURITY_CONFIG.ALLOWED_USERNAMES) do
+			if lowName == string.lower(uname) then
+				allowed = true
+				break
+			end
+		end
+	end
+
+	if not allowed then
+		warn("[SECTOR X SECURITY] Akses ditolak: akun tidak terdaftar di whitelist.")
+		return
+	end
+end
+
+-- 2. Single-Instance Lock (jalankan SEBELUM membuat koneksi baru)
+if type(_G.ALDY_SX_CLEANUP) == "function" then
+	pcall(_G.ALDY_SX_CLEANUP)
+end
+SXState.PanicTriggered = false
+
+local StealthRegistry = {}
+local StealthGuiSet = {}
+local securityConnections = {}
+local SectorXMainGui = nil
+
+local CHARSET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+local function generateRandomName(length)
+	local len = length or SECURITY_CONFIG.RANDOM_NAME_LENGTH
+	local chars = table.create(len)
+	for i = 1, len do
+		local idx = math.random(1, #CHARSET)
+		chars[i] = string.sub(CHARSET, idx, idx)
+	end
+	return table.concat(chars)
+end
+
+local function getStealthParent()
+	if SECURITY_CONFIG.USE_HIDDEN_CONTAINER then
+		local gethuiFunc = rawget(_G, "gethui") or gethui
+		if type(gethuiFunc) == "function" then
+			local ok, container = pcall(gethuiFunc)
+			if ok and container then return container end
+		end
+		local okCore = pcall(function() local _ = CoreGui.Name end)
+		if okCore then return CoreGui end
+	end
+	return Players.LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function stealthProtectGui(gui, logicalKey)
+	if not gui or not gui:IsA("ScreenGui") then return gui end
+
+	if logicalKey and StealthRegistry[logicalKey] and StealthRegistry[logicalKey] ~= gui then
+		pcall(function() StealthRegistry[logicalKey]:Destroy() end)
+	end
+
+	gui.Name = generateRandomName(SECURITY_CONFIG.RANDOM_NAME_LENGTH)
+
+	local protectFunc = (syn and syn.protect_gui) or rawget(_G, "protect_gui") or rawget(_G, "protectgui")
+	if type(protectFunc) == "function" then
+		pcall(protectFunc, gui)
+	end
+
+	gui.Parent = getStealthParent()
+
+	StealthGuiSet[gui] = true
+	if logicalKey then StealthRegistry[logicalKey] = gui end
+
+	gui.Destroying:Connect(function()
+		StealthGuiSet[gui] = nil
+		if logicalKey and StealthRegistry[logicalKey] == gui then
+			StealthRegistry[logicalKey] = nil
+		end
+	end)
+
+	return gui
+end
+
+local function getStealthGui(logicalKey)
+	local gui = StealthRegistry[logicalKey]
+	if gui and gui.Parent then return gui end
+	StealthRegistry[logicalKey] = nil
+	return nil
+end
+
+-- 3. Anti-Detect Hooks (1x saja: Anti-Client-Kick + Hide Stealth GUI)
+if SECURITY_CONFIG.ENABLE_ANTI_DETECT_HOOKS and not _G.ALDY_SX_STEALTH_HOOKED then
+	local hookMeta = rawget(_G, "hookmetamethod") or hookmetamethod
+	local getMethod = rawget(_G, "getnamecallmethod") or getnamecallmethod
+	local checkCaller = rawget(_G, "checkcaller") or checkcaller
+
+	if type(hookMeta) == "function" and type(getMethod) == "function" then
+		_G.ALDY_SX_STEALTH_HOOKED = true
+		pcall(function()
+			local oldNamecall
+			oldNamecall = hookMeta(game, "__namecall", function(self, ...)
+				local isExecutor = type(checkCaller) == "function" and checkCaller()
+				if not isExecutor then
+					local method = getMethod()
+					if self == Players.LocalPlayer and (method == "Kick" or method == "kick") then
+						return nil
+					end
+					if method == "FindFirstChild" or method == "FindFirstChildOfClass" or method == "WaitForChild" then
+						local result = oldNamecall(self, ...)
+						if result and StealthGuiSet[result] then
+							return nil
+						end
+						return result
+					end
+				end
+				return oldNamecall(self, ...)
+			end)
+		end)
+	end
+end
+
+-- 4. Anti Error Log
+if SECURITY_CONFIG.ENABLE_ANTI_ERROR_LOG then
+	local getConns = rawget(_G, "getconnections") or getconnections
+	if type(getConns) == "function" then
+		pcall(function()
+			for _, conn in ipairs(getConns(ScriptContext.Error)) do
+				pcall(function() conn:Disable() end)
+			end
+		end)
+	end
+end
+
+-- 5. Anti-AFK
+if SECURITY_CONFIG.ENABLE_ANTI_AFK then
+	table.insert(securityConnections, Players.LocalPlayer.Idled:Connect(function()
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end))
+end
+
+
+local function runPanicCleanup()
+    if SXState.PanicTriggered then
+        return
+    end
+
+    SXState.PanicTriggered = true
+
+    for i = #securityConnections, 1, -1 do
+        local conn = securityConnections[i]
+
+        if conn and conn.Connected then
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+
+        securityConnections[i] = nil
+    end
+
+    if SXState.shimmerConn then
+        pcall(function()
+            SXState.shimmerConn:Disconnect()
+        end)
+
+        SXState.shimmerConn = nil
+    end
+
+    if SXState.musicSound then
+        pcall(function()
+            SXState.musicSound:Stop()
+            SXState.musicSound:Destroy()
+        end)
+
+        SXState.musicSound = nil
+    end
+
+    if SXState.stopPlayerESP then
+        pcall(function()
+            SXState.stopPlayerESP(true)
+        end)
+    end
+
+    if SXState.noclipConn then
+        pcall(function()
+            SXState.noclipConn:Disconnect()
+        end)
+        SXState.noclipConn = nil
+    end
+
+    if SXState.stopNoclip then
+        pcall(function()
+            SXState.stopNoclip(true)
+        end)
+    end
+
+
+    if SXState.stopXRay then
+        pcall(function()
+            SXState.stopXRay(true)
+        end)
+    end
+
+    if SXState.spinLaserCleanup then
+        pcall(SXState.spinLaserCleanup)
+    end
+
+    if SXState.stopLocalFly then
+        pcall(function()
+            SXState.stopLocalFly(true)
+        end)
+    elseif SXState.flyInputConnection then
+        pcall(function()
+            SXState.flyInputConnection:Disconnect()
+        end)
+
+        SXState.flyInputConnection = nil
+    end
+
+    if SXState.freecamConnection then
+        pcall(function()
+            SXState.freecamConnection:Disconnect()
+        end)
+
+        SXState.freecamConnection = nil
+    end
+
+    if SXState.resetWalkSpeed then
+        pcall(function()
+            SXState.resetWalkSpeed(true)
+        end)
+    end
+
+    if SXState.stopBuildFreecam then
+        pcall(SXState.stopBuildFreecam)
+    end
+
+    local cleanupObjects = {
+        "buildMoveResizeHandles",
+        "buildRotateHandles",
+        "buildSelectionBox"
+    }
+
+    for _, key in ipairs(cleanupObjects) do
+        local object = SXState[key]
+
+        if object then
+            pcall(function()
+                object:Destroy()
+            end)
+
+            SXState[key] = nil
+        end
+    end
+
+    for gui in pairs(StealthGuiSet) do
+        if gui and gui.Parent then
+            pcall(function()
+                gui:Destroy()
+            end)
+        end
+    end
+
+    table.clear(StealthGuiSet)
+    table.clear(StealthRegistry)
+
+    if SXState.musicBar and SXState.musicBar.Parent then
+        pcall(function()
+            SXState.musicBar:Destroy()
+        end)
+    end
+
+    local mainGui = SectorXMainGui
+    SectorXMainGui = nil
+
+    if mainGui and mainGui.Parent then
+        pcall(function()
+            mainGui:Destroy()
+        end)
+    end
+
+    _G.ALDYBEEE_SECTOR_X_PageEntries = nil
+    _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu = nil
+
+    if _G.ALDY_SX_CLEANUP == runPanicCleanup then
+        _G.ALDY_SX_CLEANUP = nil
+    end
+end
+
+_G.ALDY_SX_CLEANUP = runPanicCleanup
+
+table.insert(securityConnections, UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then
+        return
+    end
+
+    if input.KeyCode == SECURITY_CONFIG.PANIC_KEY then
+        runPanicCleanup()
+    end
+end))
+
+-- ==================== [ALDY SECTOR X - EXTRA SECURITY] ====================
+local StarterGui = game:GetService("StarterGui")
+
+local EXTRA_SECURITY = {
+	ENABLE_ANTI_FLING = true,
+	ENABLE_ADMIN_DETECTOR = true,
+	STAFF_MIN_RANK = 200,         -- Rank grup minimal yang dianggap Admin/Staff
+	AUTO_PANIC_ON_STAFF = false,  -- Ubah ke true jika mau GUI otomatis hilang saat Admin masuk
+	ENABLE_ANTI_VOID = true,
+	ENABLE_ANTI_SIT = false,      -- Ubah ke true jika tidak mau bisa duduk / kena kursi jebakan
+}
+
+local function sendSecurityAlert(title, text)
+	warn("[SECTOR X ALERT] " .. title .. ": " .. text)
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = title,
+			Text = text,
+			Duration = 5,
+		})
+	end)
+end
+
+-- 1. Anti-Fling (Nonaktifkan kolisi player lain + tahan kecepatan ekstrem)
+if EXTRA_SECURITY.ENABLE_ANTI_FLING then
+	table.insert(securityConnections, RunService.Stepped:Connect(function()
+		if SXState.PanicTriggered then return end
+		local lp = Players.LocalPlayer
+
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= lp and plr.Character then
+				for _, part in ipairs(plr.Character:GetDescendants()) do
+					if part:IsA("BasePart") and part.CanCollide then
+						part.CanCollide = false
+					end
+				end
+			end
+		end
+
+		local char = lp.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			if hrp.AssemblyAngularVelocity.Magnitude > 50 then
+				hrp.AssemblyAngularVelocity = Vector3.zero
+			end
+			if hrp.AssemblyLinearVelocity.Magnitude > 180 and not SXState.flyActive then
+				hrp.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
+	end))
+end
+
+-- 2. Admin / Staff Detector
+if EXTRA_SECURITY.ENABLE_ADMIN_DETECTOR then
+	local function checkPlayerStaff(plr)
+		if not plr or plr == Players.LocalPlayer then return end
+
+		local isStaff = false
+		local reason = ""
+
+		if game.CreatorType == Enum.CreatorType.User and plr.UserId == game.CreatorId then
+			isStaff = true
+			reason = "Owner Map"
+		elseif game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
+			local ok, rank = pcall(function()
+				return plr:GetRankInGroup(game.CreatorId)
+			end)
+			if ok and rank and rank >= EXTRA_SECURITY.STAFF_MIN_RANK then
+				isStaff = true
+				reason = "Staff Grup (Rank " .. tostring(rank) .. ")"
+			end
+		end
+
+		if isStaff then
+			sendSecurityAlert("STAFF TERDETEKSI", plr.Name .. " (" .. reason .. ") ada di server!")
+			if EXTRA_SECURITY.AUTO_PANIC_ON_STAFF and type(_G.ALDY_SX_CLEANUP) == "function" then
+				pcall(_G.ALDY_SX_CLEANUP)
+			end
+		end
+	end
+
+	task.spawn(function()
+		for _, plr in ipairs(Players:GetPlayers()) do
+			checkPlayerStaff(plr)
+		end
+	end)
+
+	table.insert(securityConnections, Players.PlayerAdded:Connect(function(plr)
+		task.spawn(checkPlayerStaff, plr)
+	end))
+end
+
+-- 3. Anti-Void & Anti-Sit
+if EXTRA_SECURITY.ENABLE_ANTI_VOID or EXTRA_SECURITY.ENABLE_ANTI_SIT then
+	local lastSafeCFrame = nil
+
+	table.insert(securityConnections, RunService.Heartbeat:Connect(function()
+		if SXState.PanicTriggered then return end
+		local char = Players.LocalPlayer.Character
+		if not char then return end
+
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		local hum = char:FindFirstChildOfClass("Humanoid")
+
+		if EXTRA_SECURITY.ENABLE_ANTI_SIT and hum and hum.Sit then
+			hum.Sit = false
+		end
+
+		if EXTRA_SECURITY.ENABLE_ANTI_VOID and hrp and hum then
+			local voidY = Workspace.FallenPartsDestroyHeight + 15
+			if hum.FloorMaterial ~= Enum.Material.Air and hrp.Position.Y > voidY + 10 then
+				lastSafeCFrame = hrp.CFrame
+			elseif hrp.Position.Y < voidY and lastSafeCFrame then
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.CFrame = lastSafeCFrame + Vector3.new(0, 4, 0)
+			end
+		end
+	end))
+end
+-- ==========================================================================
+
 local function launchDexV2()
 	local pg = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
-	local existing = pg:FindFirstChild("Dex")
+	local existing = getStealthGui("Dex")
 	if existing then
 		existing.Enabled = not existing.Enabled
 		return
@@ -1726,7 +2187,7 @@ local function launchDexV2()
 		return NewGuiPart1
 	end
 local D_E_X = CreateGui()
-D_E_X.Parent = game.Players.LocalPlayer.PlayerGui
+stealthProtectGui(D_E_X, "Dex")
 spawn(function()
 	local Gui = D_E_X
 
@@ -14350,8 +14811,7 @@ local function launchMagnetPart()
 end
 
 local function launchChatPanel()
-	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
-	local existing = pg:FindFirstChild("AldyChatPanel")
+	local existing = getStealthGui("ChatPanel")
 	if existing then
 		existing.Enabled = not existing.Enabled
 		return
@@ -14483,13 +14943,13 @@ local function launchChatPanel()
 		return tostring(value):gsub("^%s+", ""):gsub("%s+$", "")
 	end
 
-	local Gui = create("ScreenGui", pg, {
-		Name = "AldyChatPanel",
+	local Gui = create("ScreenGui", nil, {
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 999,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	})
+	stealthProtectGui(Gui, "ChatPanel")
 
 	local Main = create("Frame", Gui, {
 		Name = "Main",
@@ -15273,9 +15733,780 @@ local function launchChatPanel()
 	zoomInMenu()
 end
 
+local function launchUtilityPanel()
+	local existing = getStealthGui("UtilityPanel")
+	if existing then
+		existing.Enabled = not existing.Enabled
+		return
+	end
+
+	local Lighting = game:GetService("Lighting")
+	local TeleportService = game:GetService("TeleportService")
+	local HttpService = game:GetService("HttpService")
+	local Player = Players.LocalPlayer
+
+	local C = {
+		BG = Color3.fromRGB(10, 10, 12),
+		SIDE = Color3.fromRGB(16, 16, 20),
+		PANEL = Color3.fromRGB(24, 24, 29),
+		PANEL2 = Color3.fromRGB(32, 32, 39),
+		ACCENT = Color3.fromRGB(245, 248, 255),
+		WHITE = Color3.fromRGB(242, 244, 248),
+		MUTED = Color3.fromRGB(150, 155, 168),
+		GREEN = Color3.fromRGB(110, 235, 165),
+		AMBER = Color3.fromRGB(255, 196, 92),
+		RED = Color3.fromRGB(235, 95, 95),
+	}
+
+	local shimmerEntries = {}
+	local localConns = {}
+	local waypoints = {}
+	local spyLogs = {}
+	local spyEnabled = false
+	local fullbrightOn = false
+	local noFogOn = false
+	local fpsBoostOn = false
+	local spectatingPlayer = nil
+	local isMinimized = false
+	local closing = false
+
+	local origLighting = {
+		Brightness = Lighting.Brightness,
+		ClockTime = Lighting.ClockTime,
+		FogEnd = Lighting.FogEnd,
+		FogStart = Lighting.FogStart,
+		GlobalShadows = Lighting.GlobalShadows,
+		Ambient = Lighting.Ambient,
+		OutdoorAmbient = Lighting.OutdoorAmbient,
+	}
+
+	local function new(class, parent, props)
+		local obj = Instance.new(class)
+		for k, v in pairs(props or {}) do obj[k] = v end
+		obj.Parent = parent
+		return obj
+	end
+
+	local function round(obj, r)
+		return new("UICorner", obj, {CornerRadius = UDim.new(0, r or 8)})
+	end
+
+	local function addShimmer(target, speed)
+		local grad = Instance.new("UIGradient")
+		grad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(95, 95, 105)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(95, 95, 105)),
+		})
+		grad.Rotation = 25
+		grad.Parent = target
+		table.insert(shimmerEntries, {grad = grad, speed = speed or 1.6, phase = math.random() * 6.28})
+		return grad
+	end
+
+	local function copyText(str)
+		if type(setclipboard) == "function" then
+			pcall(setclipboard, tostring(str))
+			return true
+		end
+		return false
+	end
+
+	local Gui = new("ScreenGui", nil, {
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 999,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	})
+	stealthProtectGui(Gui, "UtilityPanel")
+
+	local Main = new("Frame", Gui, {
+		Name = "Main",
+		Size = UDim2.fromScale(0.26, 0.48),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = C.BG,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+	})
+	round(Main, 14)
+
+	local mainZoom = new("UIScale", Main, {Scale = 0.65})
+	local sizeConstraint = new("UISizeConstraint", Main, {
+		MinSize = Vector2.new(240, 200),
+		MaxSize = Vector2.new(900, 680),
+	})
+	local stroke = new("UIStroke", Main, {
+		Color = C.ACCENT,
+		Thickness = 1.5,
+		Transparency = 0.15,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	})
+	addShimmer(stroke, 1.6)
+
+	-- SIDEBAR
+	local Sidebar = new("Frame", Main, {
+		Size = UDim2.fromScale(0.25, 1),
+		BackgroundColor3 = C.SIDE,
+		BorderSizePixel = 0,
+		Active = true,
+	})
+	round(Sidebar, 14)
+	new("UIPadding", Sidebar, {PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5)})
+	new("UIListLayout", Sidebar, {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center})
+
+	local SideTitle = new("TextLabel", Sidebar, {
+		Size = UDim2.fromScale(1, 0.13),
+		BackgroundTransparency = 1,
+		Text = "ALDY\nTOOLS",
+		TextColor3 = C.ACCENT,
+		Font = Enum.Font.GothamBlack,
+		TextScaled = true,
+		LayoutOrder = 0,
+	})
+	addShimmer(SideTitle, 2.0)
+
+	-- TOPBAR
+	local TopBar = new("Frame", Main, {
+		Position = UDim2.fromScale(0.27, 0.015),
+		Size = UDim2.fromScale(0.71, 0.07),
+		BackgroundTransparency = 1,
+		Active = true,
+		ZIndex = 20,
+	})
+	local statusLbl = new("TextLabel", TopBar, {
+		Size = UDim2.new(1, -46, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "READY",
+		TextColor3 = C.MUTED,
+		TextSize = 9,
+		Font = Enum.Font.GothamBold,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 20,
+	})
+
+	local function setStatus(txt, col)
+		statusLbl.Text = tostring(txt)
+		statusLbl.TextColor3 = col or C.ACCENT
+	end
+
+	local function makeTopBtn(txt, rightOff)
+		local b = new("TextButton", TopBar, {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -rightOff, 0.5, 0),
+			Size = UDim2.fromOffset(18, 18),
+			BackgroundColor3 = C.PANEL2,
+			BorderSizePixel = 0,
+			Text = txt,
+			TextColor3 = C.WHITE,
+			TextSize = 12,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			ZIndex = 21,
+		})
+		round(b, 5)
+		return b
+	end
+	local minBtn = makeTopBtn("−", 22)
+	local closeBtn = makeTopBtn("×", 0)
+
+	-- CONTENT
+	local Content = new("Frame", Main, {
+		Position = UDim2.fromScale(0.27, 0.095),
+		Size = UDim2.fromScale(0.71, 0.88),
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+	})
+
+	local Pages, NavBtns = {}, {}
+	local function addTab(name, order)
+		local b = new("TextButton", Sidebar, {
+			Size = UDim2.new(1, 0, 0, 26),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+			Text = name,
+			TextColor3 = C.WHITE,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			LayoutOrder = order,
+			AutoButtonColor = false,
+		})
+		round(b, 7)
+		NavBtns[name] = b
+
+		local p = new("ScrollingFrame", Content, {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = C.ACCENT,
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			Visible = false,
+		})
+		new("UIPadding", p, {PaddingBottom = UDim.new(0, 14), PaddingRight = UDim.new(0, 4)})
+		new("UIListLayout", p, {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
+		Pages[name] = p
+		return p
+	end
+
+	local PlayerPage = addTab("Player", 1)
+	local WaypointPage = addTab("Waypoint", 2)
+	local ServerPage = addTab("Server", 3)
+	local WorldPage = addTab("World", 4)
+	local SpyPage = addTab("Spy", 5)
+
+	local function switchTab(name)
+		for k, p in pairs(Pages) do p.Visible = (k == name) end
+		for k, b in pairs(NavBtns) do
+			local on = (k == name)
+			b.BackgroundColor3 = on and C.PANEL2 or C.PANEL
+			b.TextColor3 = on and C.ACCENT or C.WHITE
+		end
+	end
+	for name, b in pairs(NavBtns) do
+		b.Activated:Connect(function() switchTab(name) end)
+	end
+
+	-- UI HELPERS
+	local function makeBtn(parent, txt, col, size)
+		local b = new("TextButton", parent, {
+			Size = size or UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = C.PANEL2,
+			BorderSizePixel = 0,
+			Text = txt,
+			TextColor3 = col or C.ACCENT,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+		})
+		round(b, 7)
+		return b
+	end
+
+	local function makeInput(parent, ph)
+		local tb = new("TextBox", parent, {
+			Size = UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+			Text = "",
+			PlaceholderText = ph,
+			PlaceholderColor3 = C.MUTED,
+			TextColor3 = C.WHITE,
+			TextSize = 10,
+			Font = Enum.Font.Code,
+			ClearTextOnFocus = false,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		round(tb, 7)
+		new("UIPadding", tb, {PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)})
+		return tb
+	end
+
+	local function makeTag(parent, txt)
+		local f = new("Frame", parent, {Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = C.PANEL, BorderSizePixel = 0})
+		round(f, 6)
+		new("TextLabel", f, {
+			Size = UDim2.new(1, -10, 1, 0),
+			Position = UDim2.fromOffset(6, 0),
+			BackgroundTransparency = 1,
+			Text = txt,
+			TextColor3 = C.ACCENT,
+			TextSize = 9,
+			Font = Enum.Font.GothamBlack,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+	end
+
+	-- ==================== 1. TAB PLAYER (TP & SPECTATE) ====================
+	makeTag(PlayerPage, "TELEPORT & SPECTATE")
+	local unspecBtn = makeBtn(PlayerPage, "Stop Spectate (Kembali ke Diri Sendiri)", C.AMBER)
+	local refreshPlrBtn = makeBtn(PlayerPage, "Refresh Daftar Player", C.ACCENT)
+	local plrList = new("Frame", PlayerPage, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1})
+	new("UIListLayout", plrList, {Padding = UDim.new(0, 5)})
+
+	local function stopSpectate()
+		spectatingPlayer = nil
+		local hum = Player.Character and Player.Character:FindFirstChildOfClass("Humanoid")
+		if Workspace.CurrentCamera and hum then
+			Workspace.CurrentCamera.CameraSubject = hum
+		end
+		setStatus("Spectate OFF", C.MUTED)
+	end
+	unspecBtn.Activated:Connect(stopSpectate)
+
+	local function renderPlayers()
+		for _, c in ipairs(plrList:GetChildren()) do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+		for _, target in ipairs(Players:GetPlayers()) do
+			if target ~= Player then
+				local card = new("Frame", plrList, {Size = UDim2.new(1, 0, 0, 48), BackgroundColor3 = C.PANEL, BorderSizePixel = 0})
+				round(card, 8)
+				new("TextLabel", card, {
+					Position = UDim2.fromOffset(8, 3),
+					Size = UDim2.new(1, -16, 0, 16),
+					BackgroundTransparency = 1,
+					Text = target.DisplayName .. " (@" .. target.Name .. ")",
+					TextColor3 = C.WHITE,
+					TextSize = 10,
+					Font = Enum.Font.GothamBold,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+				})
+				local row = new("Frame", card, {Position = UDim2.fromOffset(6, 22), Size = UDim2.new(1, -12, 0, 22), BackgroundTransparency = 1})
+				new("UIListLayout", row, {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4)})
+
+				local tpB = makeBtn(row, "TP", C.GREEN, UDim2.new(0.33, -3, 1, 0))
+				local spB = makeBtn(row, "Spectate", C.AMBER, UDim2.new(0.34, -3, 1, 0))
+				local cpB = makeBtn(row, "Copy ID", C.ACCENT, UDim2.new(0.33, -2, 1, 0))
+
+				tpB.Activated:Connect(function()
+					local myHrp = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+					local tHrp = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+					if myHrp and tHrp then
+						myHrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 3)
+						setStatus("TP ke " .. target.Name, C.GREEN)
+					else
+						setStatus("Karakter belum siap", C.RED)
+					end
+				end)
+				spB.Activated:Connect(function()
+					local tHum = target.Character and target.Character:FindFirstChildOfClass("Humanoid")
+					if tHum and Workspace.CurrentCamera then
+						spectatingPlayer = target
+						Workspace.CurrentCamera.CameraSubject = tHum
+						setStatus("Spectate: " .. target.Name, C.AMBER)
+					end
+				end)
+				cpB.Activated:Connect(function()
+					local info = target.Name .. " | ID: " .. tostring(target.UserId)
+					setStatus(copyText(info) and "ID disalin!" or info, C.ACCENT)
+				end)
+			end
+		end
+	end
+	refreshPlrBtn.Activated:Connect(renderPlayers)
+	table.insert(localConns, Players.PlayerAdded:Connect(renderPlayers))
+	table.insert(localConns, Players.PlayerRemoving:Connect(function(p)
+		if spectatingPlayer == p then stopSpectate() end
+		task.defer(renderPlayers)
+	end))
+
+	-- ==================== 2. TAB WAYPOINT ====================
+	makeTag(WaypointPage, "WAYPOINT MANAGER")
+	local wpInput = makeInput(WaypointPage, "Nama waypoint (misal: Puncak)...")
+	local saveWpBtn = makeBtn(WaypointPage, "Simpan Posisi Sekarang", C.GREEN)
+	local wpList = new("Frame", WaypointPage, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1})
+	new("UIListLayout", wpList, {Padding = UDim.new(0, 5)})
+
+	local function renderWaypoints()
+		for _, c in ipairs(wpList:GetChildren()) do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+		for idx, wp in ipairs(waypoints) do
+			local card = new("Frame", wpList, {Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = C.PANEL, BorderSizePixel = 0})
+			round(card, 7)
+			new("TextLabel", card, {
+				Position = UDim2.fromOffset(8, 0),
+				Size = UDim2.new(0.55, -8, 1, 0),
+				BackgroundTransparency = 1,
+				Text = wp.name,
+				TextColor3 = C.WHITE,
+				TextSize = 10,
+				Font = Enum.Font.GothamBold,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+			local tpB = makeBtn(card, "TP", C.GREEN, UDim2.new(0.22, -4, 0, 22))
+			tpB.Position = UDim2.new(0.56, 0, 0.5, -11)
+			local delB = makeBtn(card, "Del", C.RED, UDim2.new(0.2, -4, 0, 22))
+			delB.Position = UDim2.new(0.79, 0, 0.5, -11)
+
+			tpB.Activated:Connect(function()
+				local hrp = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+				if hrp then
+					hrp.CFrame = wp.cf
+					setStatus("TP: " .. wp.name, C.GREEN)
+				end
+			end)
+			delB.Activated:Connect(function()
+				table.remove(waypoints, idx)
+				renderWaypoints()
+				setStatus("Waypoint dihapus", C.AMBER)
+			end)
+		end
+	end
+
+	saveWpBtn.Activated:Connect(function()
+		local hrp = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then setStatus("Karakter tidak ada", C.RED); return end
+		local name = wpInput.Text:gsub("^%s+", ""):gsub("%s+$", "")
+		if name == "" then name = "Spot #" .. tostring(#waypoints + 1) end
+		table.insert(waypoints, {name = name, cf = hrp.CFrame})
+		wpInput.Text = ""
+		renderWaypoints()
+		setStatus("Disimpan: " .. name, C.GREEN)
+	end)
+
+	-- ==================== 3. TAB SERVER ====================
+	makeTag(ServerPage, "SERVER HOP & REJOIN")
+	local rejoinBtn = makeBtn(ServerPage, "Rejoin Server Ini", C.GREEN)
+	local hopRandBtn = makeBtn(ServerPage, "Server Hop (Acak)", C.AMBER)
+	local hopLowBtn = makeBtn(ServerPage, "Cari Server Sepi (Low Player)", C.ACCENT)
+	local copyJobBtn = makeBtn(ServerPage, "Copy JobId Server Ini", C.WHITE)
+	local jobInput = makeInput(ServerPage, "Paste JobId target...")
+	local joinJobBtn = makeBtn(ServerPage, "Join ke JobId", C.GREEN)
+
+	local function fetchServers(sortOrder)
+		local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=" .. sortOrder .. "&limit=100"
+		local req = rawget(_G, "request") or rawget(_G, "http_request") or (http and http.request)
+		local raw = nil
+		if type(req) == "function" then
+			local ok, res = pcall(req, {Url = url, Method = "GET"})
+			if ok and res then raw = res.Body or res.body end
+		end
+		if not raw then
+			local ok, body = pcall(function() return game:HttpGet(url) end)
+			if ok then raw = body end
+		end
+		if not raw then return nil end
+		local okDec, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+		return (okDec and type(dec) == "table" and dec.data) or nil
+	end
+
+	rejoinBtn.Activated:Connect(function()
+		setStatus("Rejoining...", C.AMBER)
+		pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, Player) end)
+	end)
+
+	hopRandBtn.Activated:Connect(function()
+		setStatus("Mencari server...", C.AMBER)
+		task.spawn(function()
+			local list = fetchServers("Desc")
+			if not list then setStatus("Gagal ambil daftar server", C.RED); return end
+			local candidates = {}
+			for _, s in ipairs(list) do
+				if s.id ~= game.JobId and (s.playing or 0) < (s.maxPlayers or 100) then
+					table.insert(candidates, s.id)
+				end
+			end
+			if #candidates > 0 then
+				local pick = candidates[math.random(1, #candidates)]
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, pick, Player)
+			else
+				setStatus("Tidak ada server lain", C.RED)
+			end
+		end)
+	end)
+
+	hopLowBtn.Activated:Connect(function()
+		setStatus("Cari server sepi...", C.AMBER)
+		task.spawn(function()
+			local list = fetchServers("Asc")
+			if not list then setStatus("Gagal ambil daftar server", C.RED); return end
+			for _, s in ipairs(list) do
+				if s.id ~= game.JobId and (s.playing or 0) > 0 and (s.playing or 0) < (s.maxPlayers or 100) then
+					TeleportService:TeleportToPlaceInstance(game.PlaceId, s.id, Player)
+					return
+				end
+			end
+			setStatus("Server sepi tidak ketemu", C.RED)
+		end)
+	end)
+
+	copyJobBtn.Activated:Connect(function()
+		setStatus(copyText(game.JobId) and "JobId disalin!" or game.JobId, C.GREEN)
+	end)
+
+	joinJobBtn.Activated:Connect(function()
+		local jid = jobInput.Text:gsub("%s+", "")
+		if jid == "" then setStatus("Isi JobId dulu", C.RED); return end
+		setStatus("Teleporting...", C.AMBER)
+		pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, jid, Player) end)
+	end)
+
+	-- ==================== 4. TAB WORLD & FPS ====================
+	makeTag(WorldPage, "WORLD & VISUAL")
+	local fbBtn = makeBtn(WorldPage, "Fullbright : OFF", C.MUTED)
+	local fogBtn = makeBtn(WorldPage, "Remove Fog : OFF", C.MUTED)
+
+	local timeRow = new("Frame", WorldPage, {Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1})
+	new("UIListLayout", timeRow, {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6)})
+	local dayBtn = makeBtn(timeRow, "Siang (12:00)", C.AMBER, UDim2.new(0.5, -3, 1, 0))
+	local nightBtn = makeBtn(timeRow, "Malam (00:00)", C.ACCENT, UDim2.new(0.5, -3, 1, 0))
+
+	local fovRow = new("Frame", WorldPage, {Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1})
+	new("UIListLayout", fovRow, {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4)})
+	local fovMinus = makeBtn(fovRow, "FOV -10", C.WHITE, UDim2.new(0.33, -3, 1, 0))
+	local fovReset = makeBtn(fovRow, "FOV 70", C.AMBER, UDim2.new(0.34, -3, 1, 0))
+	local fovPlus = makeBtn(fovRow, "FOV +10", C.WHITE, UDim2.new(0.33, -2, 1, 0))
+
+	makeTag(WorldPage, "PERFORMA")
+	local fpsBtn = makeBtn(WorldPage, "FPS Booster (Anti-Lag)", C.GREEN)
+
+	fbBtn.Activated:Connect(function()
+		fullbrightOn = not fullbrightOn
+		fbBtn.Text = fullbrightOn and "Fullbright : ON" or "Fullbright : OFF"
+		fbBtn.TextColor3 = fullbrightOn and C.GREEN or C.MUTED
+		if fullbrightOn then
+			Lighting.Brightness = 2
+			Lighting.ClockTime = 14
+			Lighting.GlobalShadows = false
+			Lighting.Ambient = Color3.fromRGB(178, 178, 178)
+			Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
+		else
+			Lighting.Brightness = origLighting.Brightness
+			Lighting.ClockTime = origLighting.ClockTime
+			Lighting.GlobalShadows = origLighting.GlobalShadows
+			Lighting.Ambient = origLighting.Ambient
+			Lighting.OutdoorAmbient = origLighting.OutdoorAmbient
+		end
+	end)
+
+	fogBtn.Activated:Connect(function()
+		noFogOn = not noFogOn
+		fogBtn.Text = noFogOn and "Remove Fog : ON" or "Remove Fog : OFF"
+		fogBtn.TextColor3 = noFogOn and C.GREEN or C.MUTED
+		if noFogOn then
+			Lighting.FogStart = 0
+			Lighting.FogEnd = 100000
+			for _, v in ipairs(Lighting:GetChildren()) do
+				if v:IsA("Atmosphere") then v.Density = 0 end
+			end
+		else
+			Lighting.FogStart = origLighting.FogStart
+			Lighting.FogEnd = origLighting.FogEnd
+		end
+	end)
+
+	dayBtn.Activated:Connect(function() Lighting.ClockTime = 12; setStatus("Waktu: Siang", C.AMBER) end)
+	nightBtn.Activated:Connect(function() Lighting.ClockTime = 0; setStatus("Waktu: Malam", C.ACCENT) end)
+
+	fovMinus.Activated:Connect(function()
+		if Workspace.CurrentCamera then
+			Workspace.CurrentCamera.FieldOfView = math.clamp(Workspace.CurrentCamera.FieldOfView - 10, 30, 120)
+			setStatus("FOV: " .. math.floor(Workspace.CurrentCamera.FieldOfView), C.ACCENT)
+		end
+	end)
+	fovPlus.Activated:Connect(function()
+		if Workspace.CurrentCamera then
+			Workspace.CurrentCamera.FieldOfView = math.clamp(Workspace.CurrentCamera.FieldOfView + 10, 30, 120)
+			setStatus("FOV: " .. math.floor(Workspace.CurrentCamera.FieldOfView), C.ACCENT)
+		end
+	end)
+	fovReset.Activated:Connect(function()
+		if Workspace.CurrentCamera then
+			Workspace.CurrentCamera.FieldOfView = 70
+			setStatus("FOV: 70", C.AMBER)
+		end
+	end)
+
+	fpsBtn.Activated:Connect(function()
+		if fpsBoostOn then setStatus("FPS Boost sudah aktif", C.AMBER); return end
+		fpsBoostOn = true
+		Lighting.GlobalShadows = false
+		for _, v in ipairs(Workspace:GetDescendants()) do
+			if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles") then
+				v.Enabled = false
+			elseif v:IsA("BasePart") then
+				v.Material = Enum.Material.SmoothPlastic
+				v.Reflectance = 0
+			elseif v:IsA("Decal") or v:IsA("Texture") then
+				v.Transparency = 1
+			end
+		end
+		fpsBtn.Text = "FPS Booster : AKTIF"
+		fpsBtn.TextColor3 = C.AMBER
+		setStatus("FPS Boost aktif!", C.GREEN)
+	end)
+
+	-- ==================== 5. TAB SIMPLE REMOTE SPY ====================
+	makeTag(SpyPage, "SIMPLE REMOTE SPY")
+	local spyRow = new("Frame", SpyPage, {Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1})
+	new("UIListLayout", spyRow, {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6)})
+	local spyToggleBtn = makeBtn(spyRow, "Spy : OFF", C.MUTED, UDim2.new(0.5, -3, 1, 0))
+	local spyClearBtn = makeBtn(spyRow, "Clear Log", C.RED, UDim2.new(0.5, -3, 1, 0))
+
+	local spyList = new("Frame", SpyPage, {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1})
+	new("UIListLayout", spyList, {Padding = UDim.new(0, 4)})
+
+	local function formatArgs(args)
+		local parts = {}
+		for i = 1, #args do
+			local v = args[i]
+			if type(v) == "string" then
+				table.insert(parts, string.format("%q", v))
+			elseif typeof(v) == "Instance" then
+				table.insert(parts, v:GetFullName())
+			else
+				table.insert(parts, tostring(v))
+			end
+		end
+		return table.concat(parts, ", ")
+	end
+
+	local function addSpyEntry(remoteObj, method, args)
+		if not spyEnabled or not Gui or not Gui.Parent then return end
+		local argStr = formatArgs(args)
+		local code = string.format("%s:%s(%s)", remoteObj:GetFullName(), method, argStr)
+		table.insert(spyLogs, 1, {name = remoteObj.Name, method = method, argStr = argStr, code = code})
+		if #spyLogs > 25 then table.remove(spyLogs) end
+
+		task.defer(function()
+			if not spyList or not spyList.Parent then return end
+			for _, c in ipairs(spyList:GetChildren()) do
+				if c:IsA("TextButton") then c:Destroy() end
+			end
+			for _, log in ipairs(spyLogs) do
+				local item = makeBtn(spyList, "[" .. log.method .. "] " .. log.name .. "(" .. string.sub(log.argStr, 1, 24) .. ")", C.WHITE, UDim2.new(1, 0, 0, 26))
+				item.TextXAlignment = Enum.TextXAlignment.Left
+				item.TextTruncate = Enum.TextTruncate.AtEnd
+				new("UIPadding", item, {PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6)})
+				item.Activated:Connect(function()
+					setStatus(copyText(log.code) and ("Disalin: " .. log.name) or log.name, C.GREEN)
+				end)
+			end
+		end)
+	end
+
+	local spyHookInstalled = false
+	local function ensureSpyHook()
+		if spyHookInstalled then return true end
+		local hookMeta = rawget(_G, "hookmetamethod") or hookmetamethod
+		local getMethod = rawget(_G, "getnamecallmethod") or getnamecallmethod
+		if type(hookMeta) ~= "function" or type(getMethod) ~= "function" then
+			setStatus("Executor tidak dukung Spy", C.RED)
+			return false
+		end
+		spyHookInstalled = true
+		pcall(function()
+			local oldNc
+			oldNc = hookMeta(game, "__namecall", function(self, ...)
+				local m = getMethod()
+				if spyEnabled and typeof(self) == "Instance" and (m == "FireServer" or m == "InvokeServer") then
+					if self:IsA("RemoteEvent") or self:IsA("RemoteFunction") then
+						addSpyEntry(self, m, {...})
+					end
+				end
+				return oldNc(self, ...)
+			end)
+		end)
+		return true
+	end
+
+	spyToggleBtn.Activated:Connect(function()
+		if not spyEnabled and not ensureSpyHook() then return end
+		spyEnabled = not spyEnabled
+		spyToggleBtn.Text = spyEnabled and "Spy : ON" or "Spy : OFF"
+		spyToggleBtn.TextColor3 = spyEnabled and C.GREEN or C.MUTED
+		setStatus(spyEnabled and "Remote Spy aktif" or "Remote Spy OFF", spyEnabled and C.GREEN or C.MUTED)
+	end)
+
+	spyClearBtn.Activated:Connect(function()
+		table.clear(spyLogs)
+		for _, c in ipairs(spyList:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		setStatus("Log dibersihkan", C.AMBER)
+	end)
+
+	-- ==================== DRAG, MINIMIZE, CLOSE & SHIMMER ====================
+	local normalSize = Main.Size
+	minBtn.MouseButton1Click:Connect(function()
+		isMinimized = not isMinimized
+		if isMinimized then
+			normalSize = Main.Size
+			sizeConstraint.MinSize = Vector2.new(180, 28)
+			sizeConstraint.MaxSize = Vector2.new(340, 38)
+			Main.Size = UDim2.fromScale(0.24, 0.055)
+			Sidebar.Visible = false
+			Content.Visible = false
+			TopBar.Position = UDim2.fromScale(0.04, 0)
+			TopBar.Size = UDim2.fromScale(0.92, 1)
+			minBtn.Text = "+"
+		else
+			sizeConstraint.MinSize = Vector2.new(240, 200)
+			sizeConstraint.MaxSize = Vector2.new(900, 680)
+			Main.Size = normalSize
+			Sidebar.Visible = true
+			Content.Visible = true
+			TopBar.Position = UDim2.fromScale(0.27, 0.015)
+			TopBar.Size = UDim2.fromScale(0.71, 0.07)
+			minBtn.Text = "−"
+		end
+	end)
+
+	closeBtn.MouseButton1Click:Connect(function()
+		if closing then return end
+		closing = true
+		spyEnabled = false
+		local tw = TweenService:Create(mainZoom, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0.65})
+		tw:Play()
+		tw.Completed:Connect(function()
+			if Gui and Gui.Parent then Gui:Destroy() end
+		end)
+	end)
+
+	local dragging, dragStart, startPos = false, Vector2.zero, UDim2.new()
+	local function beginDrag(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = Vector2.new(inp.Position.X, inp.Position.Y)
+			startPos = Main.Position
+		end
+	end
+	TopBar.InputBegan:Connect(beginDrag)
+	Sidebar.InputBegan:Connect(beginDrag)
+
+	table.insert(localConns, UserInputService.InputChanged:Connect(function(inp)
+		if not dragging or not Gui or not Gui.Parent then return end
+		if inp.UserInputType ~= Enum.UserInputType.MouseMovement and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+		local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+		local delta = Vector2.new(inp.Position.X, inp.Position.Y) - dragStart
+		Main.Position = UDim2.new(
+			math.clamp(startPos.X.Scale + delta.X / math.max(vp.X, 1), 0.1, 0.9),
+			startPos.X.Offset,
+			math.clamp(startPos.Y.Scale + delta.Y / math.max(vp.Y, 1), 0.08, 0.92),
+			startPos.Y.Offset
+		)
+	end))
+
+	table.insert(localConns, UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end))
+
+	table.insert(localConns, RunService.RenderStepped:Connect(function(dt)
+		local cdt = math.min(math.max(dt, 0), 0.05)
+		for i = #shimmerEntries, 1, -1 do
+			local e = shimmerEntries[i]
+			if e.grad and e.grad.Parent then
+				e.phase = (e.phase + cdt * e.speed) % (math.pi * 2)
+				e.grad.Offset = Vector2.new(math.sin(e.phase) * 0.45, 0)
+			else
+				table.remove(shimmerEntries, i)
+			end
+		end
+	end))
+
+	Gui.Destroying:Connect(function()
+		spyEnabled = false
+		stopSpectate()
+		for _, c in ipairs(localConns) do
+			if c and c.Connected then c:Disconnect() end
+		end
+	end)
+
+	switchTab("Player")
+	renderPlayers()
+	TweenService:Create(mainZoom, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+end
+
 local function launchDonationPanel()
-	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
-	local existing = pg:FindFirstChild("AldyDonationPanel")
+	local existing = getStealthGui("DonationPanel")
 	if existing then
 		existing.Enabled = not existing.Enabled
 		return
@@ -15455,13 +16686,13 @@ local function launchDonationPanel()
 		return tostring(text):gsub("^%s+", ""):gsub("%s+$", "")
 	end
 
-	local Gui = new("ScreenGui", pg, {
-		Name = "AldyDonationPanel",
+	local Gui = new("ScreenGui", nil, {
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 999,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	})
+	stealthProtectGui(Gui, "DonationPanel")
 
 	local Main = new("Frame", Gui, {
 		Name = "Main",
@@ -16940,6 +18171,70 @@ SXState.stopLocalFly = nil
 SXState.flySpeed = 55
 SXState.flyBoostSpeed = 90
 
+-- ==================== [ALDY SECTOR X - NOCLIP] ====================
+local StarterGui = game:GetService("StarterGui")
+
+SXState.noclipActive = false
+SXState.noclipConn = nil
+
+local function noclipNotify(msg, kind)
+	if type(notify) == "function" then
+		notify(msg, kind or "info")
+	else
+		pcall(function()
+			StarterGui:SetCore("SendNotification", {
+				Title = "SECTOR X",
+				Text = msg,
+				Duration = 2.5,
+			})
+		end)
+	end
+end
+
+local function setCharacterCollision(canCollide)
+	local char = Players.LocalPlayer.Character
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CanCollide = canCollide
+		end
+	end
+end
+
+local function ensureNoclipLoop()
+	if SXState.noclipConn then return end
+	SXState.noclipConn = RunService.Stepped:Connect(function()
+		if SXState.PanicTriggered then return end
+		if SXState.noclipActive then
+			setCharacterCollision(false)
+		end
+	end)
+end
+
+SXState.stopNoclip = function(silent)
+	SXState.noclipActive = false
+	setCharacterCollision(true)
+	if not silent then
+		noclipNotify("NOCLIP: OFF", "info")
+	end
+end
+
+SXState.toggleNoclip = function()
+	SXState.noclipActive = not SXState.noclipActive
+	ensureNoclipLoop()
+	if not SXState.noclipActive then
+		setCharacterCollision(true)
+	end
+	if SXState.noclipActive then
+		noclipNotify("NOCLIP: ON (Tembus Tembok Aktif)", "success")
+	else
+		noclipNotify("NOCLIP: OFF", "info")
+	end
+end
+
+ensureNoclipLoop()
+-- ==================================================================
+
 SXState.walkSpeedEnabled = false
 SXState.walkSpeedValue = 32
 SXState.walkSpeedOriginal = nil
@@ -17164,60 +18459,148 @@ local function copyText(value)
 	return pcall(clipboard, tostring(value))
 end
 
+
 local ScreenGui = new("ScreenGui", {
-	Name = GUI_NAME,
-	ResetOnSpawn = false,
-	IgnoreGuiInset = true,
-	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	DisplayOrder = 950,
+    Name = GUI_NAME,
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    DisplayOrder = 950,
 }, PlayerGui)
+
+SectorXMainGui = ScreenGui
 
 local shimmerConn
 shimmerConn = RunService.RenderStepped:Connect(function(dt)
-	if not alive or not ScreenGui or not ScreenGui.Parent then
-		if shimmerConn then shimmerConn:Disconnect(); shimmerConn = nil end
-		return
-	end
-	if not animationEnabled then return end
-	local clampedDt = math.min(math.max(dt, 0), 0.05)
-	for i = #SXState.shimmerEntries, 1, -1 do
-		local entry = SXState.shimmerEntries[i]
-		if entry.grad and entry.grad.Parent then
-			entry.phase = (entry.phase + clampedDt * entry.speed) % (math.pi * 2)
-			entry.grad.Offset = Vector2.new(math.sin(entry.phase) * 0.45, 0)
-		else
-			table.remove(SXState.shimmerEntries, i)
-		end
-	end
+    if not alive or not ScreenGui or not ScreenGui.Parent then
+        if shimmerConn then
+            shimmerConn:Disconnect()
+            shimmerConn = nil
+        end
+        return
+    end
+
+    if not animationEnabled then
+        return
+    end
+
+    local clampedDt = math.min(math.max(dt, 0), 0.05)
+
+    for i = #SXState.shimmerEntries, 1, -1 do
+        local entry = SXState.shimmerEntries[i]
+
+        if entry.grad and entry.grad.Parent then
+            entry.phase = (entry.phase + clampedDt * entry.speed) % (math.pi * 2)
+            entry.grad.Offset = Vector2.new(math.sin(entry.phase) * 0.45, 0)
+        else
+            table.remove(SXState.shimmerEntries, i)
+        end
+    end
 end)
+
 SXState.shimmerConn = shimmerConn
 
 ScreenGui.Destroying:Connect(function()
-	alive = false
-	if SXState.shimmerConn then SXState.shimmerConn:Disconnect(); SXState.shimmerConn = nil end
-	if SXState.musicSound then pcall(function() SXState.musicSound:Stop(); SXState.musicSound:Destroy() end) end
-	if SXState.stopPlayerESP then pcall(function() SXState.stopPlayerESP(true) end) end
-	if SXState.stopXRay then pcall(function() SXState.stopXRay(true) end) end
-	if SXState.spinLaserCleanup then pcall(SXState.spinLaserCleanup) end
-	_G.ALDYBEEE_SECTOR_X_PageEntries = nil
-	_G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu = nil
-	windowDragging = false; windowResizing = false; bubbleDragging = false
-	if SXState.stopLocalFly then pcall(function() SXState.stopLocalFly(true) end)
-	elseif SXState.flyInputConnection then SXState.flyInputConnection:Disconnect(); SXState.flyInputConnection = nil end
-	if SXState.freecamConnection then SXState.freecamConnection:Disconnect(); SXState.freecamConnection = nil end
-	if SXState.freecamSavedState and SXState.freecamSavedState.camera and SXState.freecamSavedState.camera.Parent then
-		pcall(function()
-			SXState.freecamSavedState.camera.CameraType = SXState.freecamSavedState.cameraType
-			SXState.freecamSavedState.camera.CameraSubject = SXState.freecamSavedState.cameraSubject
-			SXState.freecamSavedState.camera.CFrame = SXState.freecamSavedState.cameraCFrame
-			SXState.freecamSavedState.camera.FieldOfView = SXState.freecamSavedState.fieldOfView
-		end)
-	end
-	if SXState.resetWalkSpeed then pcall(function() SXState.resetWalkSpeed(true) end) end
-	if SXState.stopBuildFreecam then pcall(SXState.stopBuildFreecam) end
-	if SXState.buildMoveResizeHandles then pcall(function() SXState.buildMoveResizeHandles:Destroy() end); SXState.buildMoveResizeHandles = nil end
-	if SXState.buildRotateHandles then pcall(function() SXState.buildRotateHandles:Destroy() end); SXState.buildRotateHandles = nil end
-	if SXState.buildSelectionBox then pcall(function() SXState.buildSelectionBox:Destroy() end); SXState.buildSelectionBox = nil end
+    alive = false
+
+    if SXState.shimmerConn then
+        SXState.shimmerConn:Disconnect()
+        SXState.shimmerConn = nil
+    end
+
+    if SXState.musicSound then
+        pcall(function()
+            SXState.musicSound:Stop()
+            SXState.musicSound:Destroy()
+        end)
+    end
+
+    if SXState.stopPlayerESP then
+        pcall(function()
+            SXState.stopPlayerESP(true)
+        end)
+    end
+
+    if SXState.stopXRay then
+        pcall(function()
+            SXState.stopXRay(true)
+        end)
+    end
+
+    if SXState.spinLaserCleanup then
+        pcall(SXState.spinLaserCleanup)
+    end
+
+    _G.ALDYBEEE_SECTOR_X_PageEntries = nil
+    _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu = nil
+
+    windowDragging = false
+    windowResizing = false
+    bubbleDragging = false
+
+    if SXState.stopLocalFly then
+        pcall(function()
+            SXState.stopLocalFly(true)
+        end)
+    elseif SXState.flyInputConnection then
+        SXState.flyInputConnection:Disconnect()
+        SXState.flyInputConnection = nil
+    end
+
+    if SXState.freecamConnection then
+        SXState.freecamConnection:Disconnect()
+        SXState.freecamConnection = nil
+    end
+
+    if SXState.freecamSavedState
+        and SXState.freecamSavedState.camera
+        and SXState.freecamSavedState.camera.Parent then
+
+        pcall(function()
+            SXState.freecamSavedState.camera.CameraType =
+                SXState.freecamSavedState.cameraType
+
+            SXState.freecamSavedState.camera.CameraSubject =
+                SXState.freecamSavedState.cameraSubject
+
+            SXState.freecamSavedState.camera.CFrame =
+                SXState.freecamSavedState.cameraCFrame
+
+            SXState.freecamSavedState.camera.FieldOfView =
+                SXState.freecamSavedState.fieldOfView
+        end)
+    end
+
+    if SXState.resetWalkSpeed then
+        pcall(function()
+            SXState.resetWalkSpeed(true)
+        end)
+    end
+
+    if SXState.stopBuildFreecam then
+        pcall(SXState.stopBuildFreecam)
+    end
+
+    if SXState.buildMoveResizeHandles then
+        pcall(function()
+            SXState.buildMoveResizeHandles:Destroy()
+        end)
+        SXState.buildMoveResizeHandles = nil
+    end
+
+    if SXState.buildRotateHandles then
+        pcall(function()
+            SXState.buildRotateHandles:Destroy()
+        end)
+        SXState.buildRotateHandles = nil
+    end
+
+    if SXState.buildSelectionBox then
+        pcall(function()
+            SXState.buildSelectionBox:Destroy()
+        end)
+        SXState.buildSelectionBox = nil
+    end
 end)
 
 local camera = Workspace.CurrentCamera
@@ -17695,7 +19078,7 @@ floatingButton = new("ImageButton", {
 	Size = UDim2.fromOffset(48, 48),
 	BackgroundColor3 = palette.bg,
 	BackgroundTransparency = 0.08,
-	Image = "rbxassetid://108810962540808",
+	Image = "rbxthumb://type=Asset&id=108810962540808&w=150&h=150", -- <-- LOGO ALDYBEEE STUDIOS
 	ImageTransparency = 0,
 	ImageColor3 = Color3.fromRGB(255, 255, 255),
 	ScaleType = Enum.ScaleType.Fit,
@@ -19333,7 +20716,10 @@ _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 			{title = "REMOTE CONTROL", description = "Scan & Call Remote (Obsidian).", buttonText = "OPEN", callback = function() launchRemoteControl(); notify("REMOTE CONTROL TOGGLED.", "success") end},
 			{title = "CHAT PANEL", description = "Kirim pesan & import list chat (0s).", buttonText = "OPEN", callback = function() launchChatPanel(); notify("CHAT PANEL TOGGLED.", "success") end},
 			{title = "DONATION PANEL", description = "Scan DevProduct, GamePass & auto-cari remote beli.", buttonText = "OPEN", callback = function() launchDonationPanel(); notify("DONATION PANEL TOGGLED.", "success") end},
+			{title = "NOCLIP", description = "Tembus tembok & objek saat jalan atau terbang.", buttonText = "TOGGLE", callback = function() SXState.toggleNoclip() end},
+			{title = "PANIC UNLOAD", description = "Hapus semua GUI Sector X & hentikan proteksi.", buttonText = "UNLOAD", callback = function() runPanicCleanup() end},
 			{title = "MAGNET PART", description = "Tarik & orbitkan part + lepas ayunan.", buttonText = "OPEN", callback = function() launchMagnetPart(); notify("MAGNET PART TOGGLED.", "success") end},
+			{title = "UTILITY & TOOLS", description = "TP/Spectate, Waypoint, Server Hop, World, FPS Boost & Remote Spy.", buttonText = "OPEN", callback = function() launchUtilityPanel(); notify("UTILITY PANEL TOGGLED.", "success") end},
 			{title = "LASER & SPIN", description = "Laser kepala, glitch & spin badan.", buttonText = "OPEN", callback = function() if _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu then _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu() end end},
 			{title = "FLING PLAYER", description = "Fling via unanchored parts.", buttonText = "OPEN", callback = function() launchFlingGui(); notify("FLING GUI TOGGLED.", "success") end},
 			{title = serverSyncEnabled and "SERVER BUILDER" or "LOCAL BUILDER", description = "Editor map & freecam (Hotkey: T).", buttonText = SXState.buildModeEnabled and "ON" or "OPEN", callback = function() SXState.toggleLocalBuilder() end},
