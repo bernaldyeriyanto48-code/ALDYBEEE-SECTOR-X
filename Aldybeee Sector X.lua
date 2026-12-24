@@ -1,5 +1,6 @@
 --!nocheck
 --!nolint
+-- ALDYBEEE SECTOR X MASTER - DEX INPUT RESTORE + PLAYER STATUS MENU-GATED V14
 local ypcall = pcall
 local IfThisFunctionWasStableEnough = false
 local setclipboard = rawget(_G, "setclipboard") or setclipboard
@@ -7,17 +8,1811 @@ local setclipboard = rawget(_G, "setclipboard") or setclipboard
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextChatService = game:GetService("TextChatService")
 local SoundService = game:GetService("SoundService")
 local SXState: {[string]: any} = {}
+-- Track Sector X-owned SurfaceGuis and their camera-facing Adornees so the
+-- owned SurfaceGui layers remain interactive for their bounded GuiObjects.
+SXState.managedSurfaceGuis = setmetatable({}, {__mode = "k"})
+SXState.surfaceInputStates = setmetatable({}, {__mode = "k"})
+-- Shared animation registry is initialized before legacy menu factories can run.
+-- The main SurfaceRoot shimmer loop later consumes this same table.
+SXState.shimmerEntries = SXState.shimmerEntries or {}
+
+-- Managed CoreGui SurfaceRoot canvases are full-viewport canvases with
+-- SX_IgnoreGuiInset=true. Use raw screen/viewport coordinates consistently.
+-- Subtracting GuiInset here shifts pointer hit-testing, context-menu placement,
+-- Explorer selection and window dragging away from the visible cursor.
+local function sxGetSurfacePointerPosition(input)
+	local position = Vector2.zero
+	local isTouch = input and input.UserInputType == Enum.UserInputType.Touch
+	if isTouch and input.Position then
+		position = Vector2.new(input.Position.X, input.Position.Y)
+	elseif UserInputService then
+		local ok, current = pcall(function()
+			return UserInputService:GetMouseLocation()
+		end)
+		if ok and typeof(current) == "Vector2" then
+			position = current
+		elseif input and input.Position then
+			position = Vector2.new(input.Position.X, input.Position.Y)
+		end
+	elseif input and input.Position then
+		position = Vector2.new(input.Position.X, input.Position.Y)
+	end
+	return position
+end
+
+-- Drop-in Mouse proxy: preserves Mouse signals/Target/Hit while returning
+-- pointer coordinates and viewport dimensions in the SurfaceGui canvas space.
+local function sxCreateSurfaceMouseProxy(nativeMouse)
+	if not nativeMouse then return nil end
+	return setmetatable({}, {
+		__index = function(_, key)
+			if key == "X" or key == "Y" then
+				local position = sxGetSurfacePointerPosition()
+				return position[key]
+			elseif key == "ViewSizeX" or key == "ViewSizeY" then
+				local camera = Workspace.CurrentCamera
+				local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+				return key == "ViewSizeX" and viewport.X or viewport.Y
+			end
+			local ok, value = pcall(function() return nativeMouse[key] end)
+			if ok then return value end
+			return nil
+		end,
+		__newindex = function(_, key, value)
+			pcall(function() nativeMouse[key] = value end)
+		end,
+	})
+end
+
+-- ==================== [ALDY SECTOR X - FEATURE INDEX] ====================
+-- V10 PATCH: Builder raycast excludes Sector X CoreGui projection adornees to prevent proxy selection and head-glow artifacts.
+-- Menu Background / Theme / Unified Styling
+-- Security / Stealth / Anti-AFK / Anti-Fling / Anti-Void
+-- Card3DTilt Engine / SurfaceGui / Camera Projection / Spring Physics
+-- ALDYBEEE DEX / Explorer / Properties / Notepad Source Editor (SurfaceRoot; no Card3DTilt)
+-- FPP Combat / Fling Player / Remote Control / ScriptBlox Hub
+-- Copy Map / Magnet Part / Chat / Utility / Donation
+-- Music Player / Top Music Overlay / Visualizer
+-- Noclip / Walk Speed / Fly / Player ESP / X-Ray / Admin Scanner
+-- Text Chat Audit / Local Builder / Freecam / Spin & Laser
+-- Main Window / Navigation / Header Drag / Resize / Hotkeys
+-- Loading Screen / Startup / Panic Cleanup
+-- ======================================================================
+-- ==================== [ALDY SECTOR X - MENU BACKGROUND CONFIG] ====================
+local SX_MENU_BG_CONFIG = {
+	ENABLED = true,
+	DEFAULT_IMAGE = "rbxassetid://87007716989212", -- Isi Asset ID default untuk semua menu jika spesifik menu kosong
+	IMAGE_TRANSPARENCY = 0.025,      -- 0 = gambar jelas, 1 = tidak terlihat
+	IMAGE_SCALE_TYPE = Enum.ScaleType.Crop,
+	CORNER_RADIUS = 14,
+	Z_INDEX = 1,                     -- Background image; content controls use higher ZIndex
+	AUTO_SYNC_LIVE = true,           -- Otomatis update semua menu saat config diubah
+
+	-- Atur gambar khusus per nama menu (jika kosong/nil, akan memakai DEFAULT_IMAGE)
+	PER_MENU_IMAGES = {
+		["SectorXMain"] = "",
+		["AldyRemoteControl"] = "",
+		["AldyFPPCombat"] = "",
+		["SectorX_FlingCoreGui"] = "",
+		["AldyScriptBloxHub"] = "",
+		["AldyCopyMap"] = "",
+		["AldyMagnetPart"] = "",
+		["ChatPanel"] = "",
+		["UtilityPanel"] = "",
+		["DonationPanel"] = "",
+		["SpinLaserPanel"] = "",
+		["TextChatAudit"] = "",
+		["AldyBuildingEditor"] = "",
+		["Dex_Window"] = "",
+		["Dex_Context"] = "",
+		["Dex_BrickColor"] = "",
+		["TopMusicOverlay"] = "", -- Music bar memakai DEFAULT_IMAGE kecuali diberi gambar khusus.
+	},
+}
+
+-- Fluent-inspired glass/metal theme: neutral chrome gray, semi-transparent surfaces.
+local SHINY_UI = {
+	MAIN_BG = Color3.fromRGB(48, 51, 57),
+	PANEL_BG = Color3.fromRGB(76, 80, 88),
+	BTN_BG = Color3.fromRGB(91, 96, 105),
+	BTN_HOVER = Color3.fromRGB(133, 139, 148),
+	BTN_ACTIVE = Color3.fromRGB(160, 165, 173),
+	INPUT_BG = Color3.fromRGB(55, 59, 66),
+	BORDER = Color3.fromRGB(220, 225, 232),
+	TEXT = Color3.fromRGB(250, 250, 252),
+	MUTED = Color3.fromRGB(205, 209, 216),
+	GREEN = Color3.fromRGB(115, 240, 170),
+	AMBER = Color3.fromRGB(255, 205, 105),
+	RED = Color3.fromRGB(248, 110, 110),
+	ROOT_TRANSPARENCY = 0.44,
+	PANEL_TRANSPARENCY = 0.48,
+	BUTTON_TRANSPARENCY = 0.42,
+	INPUT_TRANSPARENCY = 0.45,
+}
+
+-- Forward declaration: menu styling is defined before the background helper.
+-- Keeping this local reference prevents the old global-nil lookup.
+local attachMenuBg
+
+local function sxAddPixelOffset(position, dx, dy)
+	return UDim2.new(
+		position.X.Scale, position.X.Offset + dx,
+		position.Y.Scale, position.Y.Offset + dy
+	)
+end
+
+local function sxEnsureCorner(object, radius)
+	if not object or not object:IsA("GuiObject") then return nil end
+	local cornerObject = object:FindFirstChildOfClass("UICorner")
+	if not cornerObject then
+		cornerObject = Instance.new("UICorner")
+		cornerObject.Parent = object
+	end
+	cornerObject.CornerRadius = UDim.new(0, radius)
+	return cornerObject
+end
+
+local function sxEnsureStroke(object, color, thickness, transparency)
+	if not object or not object:IsA("GuiObject") then return nil end
+	local stroke = object:FindFirstChildOfClass("UIStroke")
+	if not stroke then
+		stroke = Instance.new("UIStroke")
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Parent = object
+	end
+	stroke.Color = color
+	stroke.Thickness = thickness
+	stroke.Transparency = transparency
+	return stroke
+end
+
+local function sxIsAccentTextColor(color)
+	return (color.G > color.R * 1.22 and color.G > color.B * 1.05)
+		or (color.R > color.G * 1.30 and color.R > color.B * 1.18)
+		or (color.B > color.R * 1.22 and color.B > color.G * 1.05)
+end
+
+local function sxIsSidebarPanelName(name)
+	name = string.lower(tostring(name or ""))
+	return string.find(name, "sidebar", 1, true) ~= nil
+		or string.find(name, "sidepanel", 1, true) ~= nil
+		or string.find(name, "siderail", 1, true) ~= nil
+		or string.find(name, "leftpanel", 1, true) ~= nil
+		or string.find(name, "leftbar", 1, true) ~= nil
+		or string.find(name, "leftnav", 1, true) ~= nil
+		or string.find(name, "navigationrail", 1, true) ~= nil
+end
+
+local function sxIsNearBlack(color)
+	return color.R <= 0.055 and color.G <= 0.055 and color.B <= 0.055
+end
+
+local function sxStyleMenuObject(object, isRoot)
+	if typeof(object) ~= "Instance" then return end
+	local name = string.lower(object.Name or "")
+	local isOverlay = string.find(name, "overlay", 1, true)
+		or string.find(name, "backdrop", 1, true)
+		or string.find(name, "scrim", 1, true)
+		or string.find(name, "dimmer", 1, true)
+		or string.find(name, "clickblock", 1, true)
+		or string.find(name, "loading", 1, true)
+	local isSidebarObject = sxIsSidebarPanelName(name) or object:GetAttribute("SX_TransparentSidebarRail") == true
+	local isSidebarDescendant = false
+	local ancestor = object.Parent
+	while ancestor and ancestor:GetAttribute("SX_SurfaceRoot") ~= true do
+		if sxIsSidebarPanelName(ancestor.Name) or ancestor:GetAttribute("SX_TransparentSidebarRail") then
+			isSidebarDescendant = true
+			break
+		end
+		ancestor = ancestor.Parent
+	end
+
+	if object.Name == "SX_MenuBgImage" then
+		object.Active = false
+		object.Selectable = false
+		return
+	end
+
+	if object:IsA("UIStroke") then
+		if object.Parent and (sxIsSidebarPanelName(object.Parent.Name) or object.Parent:GetAttribute("SX_TransparentSidebarRail")) then
+			object.Transparency = 1
+			return
+		end
+		object.Color = SHINY_UI.BORDER
+		if not isRoot then object.Transparency = math.max(object.Transparency, 0.52) end
+		return
+	end
+
+	if not object:IsA("GuiObject") then return end
+
+	-- Bind a light-weight guard to every visible GuiObject. Older menu scripts
+	-- sometimes set a control back to pure black after the initial theme pass;
+	-- normalize that later change as well, not just the first render.
+	if not object:GetAttribute("SX_UnifiedBackgroundBound") and not isOverlay and not isRoot then
+		object:SetAttribute("SX_UnifiedBackgroundBound", true)
+		local function normalizeBackground()
+			if not object.Parent or isOverlay then return end
+			if (isSidebarObject or isSidebarDescendant)
+				and (object:IsA("Frame") or object:IsA("ScrollingFrame")) then
+				if object.BackgroundTransparency < 1 then object.BackgroundTransparency = 1 end
+				return
+			end
+			if object.BackgroundTransparency >= 0.995 then return end
+			local c = object.BackgroundColor3
+			if math.max(c.R, c.G, c.B) <= 0.235 then
+				if object:IsA("TextButton") or object:IsA("ImageButton") then
+					object.BackgroundColor3 = SHINY_UI.BTN_BG
+				elseif object:IsA("TextBox") then
+					object.BackgroundColor3 = SHINY_UI.INPUT_BG
+				else
+					object.BackgroundColor3 = SHINY_UI.PANEL_BG
+				end
+			end
+		end
+		object:GetPropertyChangedSignal("BackgroundColor3"):Connect(normalizeBackground)
+		object:GetPropertyChangedSignal("BackgroundTransparency"):Connect(normalizeBackground)
+	end
+
+	if object:IsA("ImageLabel") then
+		object.Active = false
+		object.Selectable = false
+		if not isOverlay and object.BackgroundTransparency < 0.995 then
+			local imageBg = object.BackgroundColor3
+			if math.max(imageBg.R, imageBg.G, imageBg.B) <= 0.235 then
+				object.BackgroundColor3 = SHINY_UI.PANEL_BG
+				object.BackgroundTransparency = math.max(object.BackgroundTransparency, SHINY_UI.PANEL_TRANSPARENCY)
+				sxEnsureCorner(object, 7)
+			end
+		end
+		if isSidebarDescendant and (
+			string.find(name, "background", 1, true)
+			or string.find(name, "backdrop", 1, true)
+			or string.find(name, "decoration", 1, true)
+			or string.find(name, "wallpaper", 1, true)
+		) then
+			object.Visible = false
+		end
+		return
+	end
+
+	if isRoot then
+		object.BackgroundColor3 = SHINY_UI.MAIN_BG
+		object.BackgroundTransparency = SHINY_UI.ROOT_TRANSPARENCY
+		object.BorderSizePixel = 0
+		object.ClipsDescendants = true
+		sxEnsureCorner(object, 14)
+		sxEnsureStroke(object, SHINY_UI.BORDER, 1.35, 0.30)
+		return
+	end
+
+	if object:IsA("TextButton") or object:IsA("ImageButton") then
+		object.AutoButtonColor = false
+		object.Active = true
+		object.Selectable = false
+		local isBlankHitTarget = object:IsA("TextButton")
+			and object.Text == "" and object.BackgroundTransparency >= 0.99
+		if isBlankHitTarget then
+			-- Invisible drag zones and capture buttons remain fully transparent.
+			return
+		end
+		object.BackgroundColor3 = SHINY_UI.BTN_BG
+		if object:IsA("TextButton") then
+			object.BackgroundTransparency = SHINY_UI.BUTTON_TRANSPARENCY
+			object.TextColor3 = sxIsAccentTextColor(object.TextColor3) and object.TextColor3 or SHINY_UI.TEXT
+			object.Font = Enum.Font.GothamBold
+			object.TextScaled = false
+			object.TextSize = math.clamp(object.TextSize, 9, 11)
+			local compact = string.find(name, "close", 1, true)
+				or string.find(name, "min", 1, true)
+				or string.find(name, "resize", 1, true)
+				or string.find(name, "track", 1, true)
+				or string.find(name, "thumb", 1, true)
+			if not compact and object.Size.Y.Scale == 0 and object.Size.Y.Offset >= 20 and object.Size.Y.Offset < 26 then
+				object.Size = UDim2.new(object.Size.X.Scale, object.Size.X.Offset, 0, 26)
+			end
+			sxEnsureCorner(object, compact and 5 or 7)
+			sxEnsureStroke(object, SHINY_UI.BORDER, 0.7, 0.82)
+		else
+			if object.BackgroundTransparency < 1 then
+				object.BackgroundTransparency = SHINY_UI.BUTTON_TRANSPARENCY
+			end
+			sxEnsureCorner(object, 7)
+		end
+		return
+	end
+
+	if object:IsA("TextBox") then
+		object.BackgroundColor3 = SHINY_UI.INPUT_BG
+		object.BackgroundTransparency = SHINY_UI.INPUT_TRANSPARENCY
+		object.TextColor3 = SHINY_UI.TEXT
+		object.PlaceholderColor3 = SHINY_UI.MUTED
+		object.Font = object.Font == Enum.Font.Code and Enum.Font.Code or Enum.Font.GothamMedium
+		object.TextScaled = false
+		object.TextSize = math.clamp(object.TextSize, 9, 11)
+		if object.Size.Y.Scale == 0 and object.Size.Y.Offset > 0 and object.Size.Y.Offset < 26 then
+			object.Size = UDim2.new(object.Size.X.Scale, object.Size.X.Offset, 0, 26)
+		end
+		sxEnsureCorner(object, 7)
+		sxEnsureStroke(object, SHINY_UI.BORDER, 0.65, 0.86)
+		return
+	end
+
+	if object:IsA("TextLabel") then
+		-- Some legacy menu rows are TextLabels with their own opaque black fill.
+		-- Bring those into the same card palette as ordinary Frame rows.
+		if object.BackgroundTransparency < 0.995 and not isOverlay then
+			local c = object.BackgroundColor3
+			if math.max(c.R, c.G, c.B) <= 0.235 then
+				object.BackgroundColor3 = SHINY_UI.PANEL_BG
+				object.BackgroundTransparency = math.max(object.BackgroundTransparency, SHINY_UI.PANEL_TRANSPARENCY)
+				sxEnsureCorner(object, 7)
+			end
+		end
+		if object.TextTransparency > 0.35 then object.TextTransparency = 0.04 end
+		if not sxIsAccentTextColor(object.TextColor3) then
+			local isMuted = object.TextColor3.R < 0.78 and object.TextColor3.G < 0.82 and object.TextColor3.B < 0.88
+			object.TextColor3 = isMuted and SHINY_UI.MUTED or SHINY_UI.TEXT
+		end
+		object.TextScaled = false
+		if object.Font ~= Enum.Font.Code then
+			if string.find(name, "title", 1, true) or string.find(name, "heading", 1, true) then
+				object.Font = Enum.Font.GothamBlack
+			else
+				object.Font = Enum.Font.GothamMedium
+			end
+		end
+		object.TextSize = math.clamp(object.TextSize, 8, 14)
+		return
+	end
+
+	if object:IsA("Frame") or object:IsA("ScrollingFrame") then
+		local namedSidebar = isSidebarObject
+		if namedSidebar or isSidebarDescendant then
+			-- Keep navigation controls, but remove every opaque fill behind them.
+			object.BackgroundTransparency = 1
+			object.BorderSizePixel = 0
+			object.ClipsDescendants = true
+			local sidebarStroke = object:FindFirstChildOfClass("UIStroke")
+			if sidebarStroke then sidebarStroke.Transparency = 1 end
+			return
+		end
+
+		if object:IsA("ScrollingFrame") then object.ClipsDescendants = true end
+		local isHeader = string.find(name, "header", 1, true)
+			or string.find(name, "topbar", 1, true)
+			or string.find(name, "titlebar", 1, true)
+		local isCard = string.find(name, "card", 1, true)
+			or string.find(name, "row", 1, true)
+			or string.find(name, "panel", 1, true)
+			or string.find(name, "status", 1, true)
+			or string.find(name, "list", 1, true)
+		if not isOverlay and object.BackgroundTransparency < 0.995 then
+			local c = object.BackgroundColor3
+			local isDarkFill = math.max(c.R, c.G, c.B) <= 0.235
+			if isDarkFill or isHeader or isCard then
+				object.BackgroundColor3 = SHINY_UI.PANEL_BG
+				object.BackgroundTransparency = math.max(object.BackgroundTransparency, SHINY_UI.PANEL_TRANSPARENCY)
+				sxEnsureCorner(object, isHeader and 10 or 8)
+			end
+		end
+	end
+end
+
+local function attachMenuDepthEffect(container, isPrimary)
+	if not container or not container:IsA("GuiObject") or not container.Parent then return nil end
+	SXState.menuDepthStates = SXState.menuDepthStates or {}
+	if container:GetAttribute("SX_DepthMotionBound") then
+		return SXState.menuDepthStates[container]
+	end
+	container:SetAttribute("SX_DepthMotionBound", true)
+
+	-- Remove visual remnants created by older Sector X pressure-effect builds.
+	for _, staleName in ipairs({"SX_PressContactShadow", "SX_PressContactRing", "SX_CursorRing", "SX_PointerRing"}) do
+		local stale = container:FindFirstChild(staleName, true)
+		if stale then stale:Destroy() end
+	end
+
+	-- Keep root Size/Position neutral to protect the sidebar's UIListLayout.
+	-- The main window receives a stronger in-plane lean while directional edge
+	-- compression and opposite-side highlights show the pressed region.
+	local state = {
+		container = container,
+		baseRotation = container.Rotation,
+		basePosition = container.Position,
+		baseSize = container.Size,
+		lastAppliedPosition = container.Position,
+		lastAppliedSize = container.Size,
+		depthScale = nil,
+		current = Vector2.zero,
+		target = Vector2.zero,
+		hover = 0,
+		connection = nil,
+		topEdge = nil,
+		bottomEdge = nil,
+		leftEdge = nil,
+		rightEdge = nil,
+		stroke = container:FindFirstChildOfClass("UIStroke"),
+		gradient = nil,
+	}
+	SXState.menuDepthStates[container] = state
+
+	-- Use a subtle whole-surface compression instead of GuiObject.Rotation.
+	-- Rotation is a Z-axis roll, which made the card look like it was tipping
+	-- left/right. UIScale keeps all descendants together and preserves clicks.
+	if isPrimary then
+		state.depthScale = container:FindFirstChild("SX_DepthSurfaceScale")
+		if not state.depthScale or not state.depthScale:IsA("UIScale") then
+			state.depthScale = Instance.new("UIScale")
+			state.depthScale.Name = "SX_DepthSurfaceScale"
+			state.depthScale.Scale = 1
+			state.depthScale.Parent = container
+		end
+	end
+
+	local edgeZ = math.max(container.ZIndex or 1, 1) + 18
+	local function makeEdge(name, anchor, position, size, rotation)
+		local edge = Instance.new("Frame")
+		edge.Name = name
+		edge.AnchorPoint = anchor
+		edge.Position = position
+		edge.Size = size
+		edge.BackgroundColor3 = Color3.fromRGB(3, 5, 10)
+		edge.BackgroundTransparency = 1
+		edge.BorderSizePixel = 0
+		edge.Active = false
+		edge.Selectable = false
+		edge.ZIndex = edgeZ
+		edge.Parent = container
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 7)
+		c.Parent = edge
+		local g = Instance.new("UIGradient")
+		g.Rotation = rotation
+		g.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.02),
+			NumberSequenceKeypoint.new(0.55, 0.42),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		g.Parent = edge
+		return edge
+	end
+
+	state.topEdge = makeEdge("SX_PressTop", Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 0), UDim2.new(1, -24, 0, 20), 90)
+	state.bottomEdge = makeEdge("SX_PressBottom", Vector2.new(0.5, 1), UDim2.new(0.5, 0, 1, 0), UDim2.new(1, -24, 0, 16), 270)
+	state.leftEdge = makeEdge("SX_PressLeft", Vector2.new(0, 0.5), UDim2.new(0, 0, 0.5, 0), UDim2.new(0, 20, 1, -24), 0)
+	state.rightEdge = makeEdge("SX_PressRight", Vector2.new(1, 0.5), UDim2.new(1, 0, 0.5, 0), UDim2.new(0, 16, 1, -24), 180)
+
+	-- No cursor-following ring/contact marker: keep the surface visually clean.
+
+
+	local bgImage = container:FindFirstChild("SX_MenuBgImage")
+	if bgImage and bgImage:IsA("ImageLabel") then
+		local bgGradient = bgImage:FindFirstChild("SX_MenuDepthGradient")
+		if not bgGradient then
+			bgGradient = Instance.new("UIGradient")
+			bgGradient.Name = "SX_MenuDepthGradient"
+			bgGradient.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(155, 172, 198)),
+				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(155, 172, 198)),
+			})
+			bgGradient.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.30),
+				NumberSequenceKeypoint.new(0.5, 0.02),
+				NumberSequenceKeypoint.new(1, 0.30),
+			})
+			bgGradient.Parent = bgImage
+		end
+		state.gradient = bgGradient
+	end
+
+	local function setEdge(edge, amount, pressed, vertical)
+		if not edge or not edge.Parent then return end
+		amount = math.clamp(amount, 0, 1)
+		if amount < 0.015 then
+			edge.BackgroundTransparency = 1
+			return
+		end
+		if pressed then
+			edge.BackgroundColor3 = Color3.fromRGB(2, 4, 9)
+			edge.BackgroundTransparency = 0.055 + (1 - amount) * 0.20
+			if vertical then
+				edge.Size = UDim2.new(0, 16 + amount * 24, 1, -20)
+			else
+				edge.Size = UDim2.new(1, -20, 0, 16 + amount * 24)
+			end
+		else
+			edge.BackgroundColor3 = Color3.fromRGB(220, 235, 255)
+			edge.BackgroundTransparency = 0.27 + (1 - amount) * 0.38
+			if vertical then
+				edge.Size = UDim2.new(0, 10 + amount * 17, 1, -20)
+			else
+				edge.Size = UDim2.new(1, -20, 0, 10 + amount * 17)
+			end
+		end
+	end
+
+	local function cleanup()
+		if state.connection then
+			state.connection:Disconnect()
+			state.connection = nil
+		end
+		if container and container.Parent then
+			container.Position = state.basePosition
+			container.Size = state.baseSize
+			container.Rotation = state.baseRotation
+		end
+		if state.depthScale and state.depthScale.Parent then
+			state.depthScale.Scale = 1
+		end
+		for _, object in ipairs({state.topEdge, state.bottomEdge, state.leftEdge, state.rightEdge}) do
+			if object and object.Parent then object:Destroy() end
+		end
+		if SXState.menuDepthStates then SXState.menuDepthStates[container] = nil end
+	end
+
+	state.connection = RunService.RenderStepped:Connect(function(dt)
+		if not container.Parent then cleanup(); return end
+
+		-- Track only real drag/resize geometry. The hover effect below is
+		-- applied to the ROOT GuiObject Rotation, so every child (border,
+		-- sidebar, search, cards and buttons) moves together as one surface.
+		-- A pointer-following circle is intentionally not rendered.
+		if container.Position ~= state.lastAppliedPosition then state.basePosition = container.Position end
+		if container.Size ~= state.lastAppliedSize then state.baseSize = container.Size end
+		state.lastAppliedPosition = container.Position
+		state.lastAppliedSize = container.Size
+
+		local pointer = UserInputService.MouseEnabled and sxGetSurfacePointerPosition() or nil
+		local absolutePosition = container.AbsolutePosition
+		local absoluteSize = container.AbsoluteSize
+		local over = false
+		local nx, ny = 0, 0
+		local interactionBusy = isPrimary and (SXState.menuDragging or SXState.menuResizing)
+		if pointer and container.Visible and not interactionBusy and absoluteSize.X > 0 and absoluteSize.Y > 0 then
+			local localX = pointer.X - absolutePosition.X
+			local localY = pointer.Y - absolutePosition.Y
+			over = localX >= 0 and localY >= 0 and localX <= absoluteSize.X and localY <= absoluteSize.Y
+			if over then
+				nx = math.clamp((localX / absoluteSize.X) * 2 - 1, -1, 1)
+				ny = math.clamp((localY / absoluteSize.Y) * 2 - 1, -1, 1)
+			end
+		end
+
+		state.target = over and Vector2.new(nx, ny) or Vector2.zero
+		local blend = math.min(math.max(dt, 0) * 12, 1)
+		state.current += (state.target - state.current) * blend
+		state.hover += ((over and 1 or 0) - state.hover) * math.min(math.max(dt, 0) * 9, 1)
+
+		local x, y, strength = state.current.X, state.current.Y, state.hover
+
+		-- CARD-ON-CENTER-PIVOT PRESSURE:
+		-- Do not apply Rotation here. Rotation is a 2D Z roll, not the requested
+		-- push-in / lift-out depth, and caused the whole menu to lean sideways.
+		-- Keep the panel's orientation fixed; compress its complete surface very
+		-- slightly while the directional edge shading shows which side is pressed
+		-- and which opposite side is lifted. Every child stays attached to root.
+		if isPrimary and container.Parent then
+			container.Rotation = state.baseRotation
+			if state.depthScale and state.depthScale.Parent then
+				local pressure = math.clamp(math.max(math.abs(x), math.abs(y)), 0, 1) * strength
+				state.depthScale.Scale = 1 - pressure * 0.035
+			end
+		end
+
+		local leftPress = math.max(0, -x) * strength
+		local rightPress = math.max(0, x) * strength
+		local topPress = math.max(0, -y) * strength
+		local bottomPress = math.max(0, y) * strength
+
+		-- The pressed side darkens/insets; the opposite side brightens/lifts.
+		-- X and Y work together at corners, like pressing a floating card.
+		setEdge(state.leftEdge, math.max(leftPress, rightPress * 0.78), leftPress >= rightPress, true)
+		setEdge(state.rightEdge, math.max(rightPress, leftPress * 0.78), rightPress >= leftPress, true)
+		setEdge(state.topEdge, math.max(topPress, bottomPress * 0.78), topPress >= bottomPress, false)
+		setEdge(state.bottomEdge, math.max(bottomPress, topPress * 0.78), bottomPress >= topPress, false)
+
+		-- Intentionally no cursor-following marker or ring.
+		if state.gradient and state.gradient.Parent then
+			state.gradient.Rotation = math.deg(math.atan2(y, x))
+			state.gradient.Offset = Vector2.new(-x * 0.16, -y * 0.16)
+		end
+		if state.stroke and state.stroke.Parent then
+			state.stroke.Color = strength > 0.01 and Color3.fromRGB(240, 247, 255) or SHINY_UI.BORDER
+			state.stroke.Transparency = 0.24 - strength * 0.13
+			state.stroke.Thickness = 1.45 + strength * 0.9
+		end
+	end)
+
+	container.Destroying:Connect(cleanup)
+	return state
+end
+
+-- ==================== [ALDY SECTOR X - CARD3DTILT ENGINE / PART + SURFACEGUI + SPRING PHYSICS] ====================
+-- ============================================================
+-- TRUE 3D CARD SURFACE (Part + SurfaceGui + Camera Projection + Spring)
+-- The actual MainWindow is hosted on a transparent local Part. The Part is
+-- sized to the menu's screen-space footprint and tilted in 3D around its
+-- center, so the complete UI (not just a shadow) moves as one physical card.
+-- ============================================================
+SXState.card3DTiltStates = SXState.card3DTiltStates or setmetatable({}, {__mode = "k"})
+SXState.card3DTiltByKey = SXState.card3DTiltByKey or {}
+SXState.card3DTiltCounter = SXState.card3DTiltCounter or 0
+
+-- Surface-root adapter declarations. All former full-screen roots are ordinary Frames
+-- rendered through SurfaceGui layers hosted in CoreGui.
+local SX_SURFACE_ROOT_CLASS = "SX_SurfaceRoot" -- internal logical root token; rendered as a CoreGui SurfaceGui + Frame
+local SX_LEGACY_ROOT_CLASS = string.char(83, 99, 114, 101, 101, 110, 71, 117, 105) -- legacy class name used only for safe cleanup/compatibility
+local SX_SURFACE_ROOT_SESSION = tostring(os.clock()) .. "_" .. tostring(math.random(1, 1000000000))
+local sxCreateSurfaceRoot
+local sxIsSurfaceRoot
+local sxFindSurfaceRoot
+local sxSetSurfaceRootDisplayOrder
+local sxApplySurfaceRootProperty
+local sxCreateUiInstance
+
+-- One shared Card3DTilt controller supports two canvas layouts:
+--   panel    = only the selected panel is placed on the SurfaceGui canvas.
+--   viewport = the SurfaceGui canvas matches the full screen, while the panel
+--              keeps its original screen-space Position/Size. This mode keeps
+--              each menu's existing drag/resize/input code working unchanged.
+SXState.createCard3DTiltSurface = function(container, ownerSurfaceRoot, initialPosition, initialSize, sizeConstraint, options)
+	options = type(options) == "table" and options or {}
+	if not container or not container:IsA("GuiObject") then return nil end
+	if not sxIsSurfaceRoot(ownerSurfaceRoot) then
+		ownerSurfaceRoot = sxFindSurfaceRoot(container)
+	end
+	if not ownerSurfaceRoot then return nil end
+
+	-- SurfaceGui is kept as the 3D card canvas, but hosted in the executor UI container.
+	-- The Adornee Part remains in Workspace because the 3D projection needs a world Part.
+	local coreContainer
+	local core = game:GetService("CoreGui")
+	local okCore = pcall(function() local _ = core.Name end)
+	if okCore then coreContainer = core end
+	if not coreContainer then return nil end
+
+	SXState.card3DTiltStates = SXState.card3DTiltStates or setmetatable({}, {__mode = "k"})
+	SXState.card3DTiltByKey = SXState.card3DTiltByKey or {}
+	local oldState = SXState.card3DTiltStates[container]
+	if oldState and not oldState.cleaned then
+		return oldState
+	elseif oldState and oldState.cleanup then
+		pcall(oldState.cleanup)
+	end
+
+	SXState.card3DTiltCounter += 1
+	local stateId = SXState.card3DTiltCounter
+	local canvasMode = options.canvasMode == "viewport" and "viewport" or "panel"
+	local pivotObject = options.pivotObject or container
+	local hitObject = options.hitObject or pivotObject
+	local visibilityObject = options.visibilityObject or container
+
+	local part = Instance.new("Part")
+	part.Name = "SX_Card3DTilt_Adornee_" .. tostring(stateId)
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = true -- Restored baseline; Card3DTilt sets this false when its panel is hidden.
+	part.CastShadow = false
+	part.Massless = true
+	part.Material = Enum.Material.Plastic
+	part.Color = Color3.fromRGB(12, 15, 22)
+	part.Reflectance = 0
+	part.Transparency = 1
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.Size = Vector3.new(2, 3, 0.04)
+	part:SetAttribute("SX_Card3DTiltOwner", "ALDYBEEE_SECTOR_X")
+	part:SetAttribute("SX_Card3DTiltId", stateId)
+	part:SetAttribute("SX_Card3DTiltSession", SX_SURFACE_ROOT_SESSION)
+	part.Parent = Workspace
+	SXState.surfaceInputAdornees = SXState.surfaceInputAdornees or setmetatable({}, {__mode = "k"})
+	SXState.surfaceInputAdornees[part] = true
+
+	local surface = Instance.new("SurfaceGui")
+	surface.Name = "ALDYBEEE_SECTOR_X_CARD3D_SURFACE_" .. tostring(stateId)
+	surface:SetAttribute("SX_Card3DTiltSession", SX_SURFACE_ROOT_SESSION)
+	surface.Adornee = part
+	surface.Face = Enum.NormalId.Back
+	surface.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+	surface.CanvasSize = Vector2.new(480, 640)
+	surface.AlwaysOnTop = true
+	surface.LightInfluence = 0
+	surface.Active = true -- Keep the card controls interactive; part is panel-sized.
+	SXState.managedSurfaceGuis[surface] = true
+	surface.ClipsDescendants = true
+	surface.MaxDistance = 1000
+	surface.Parent = coreContainer
+
+	local originalPosition = initialPosition or container.Position
+	local originalSize = initialSize or container.Size
+	local originalAnchor = container.AnchorPoint
+	local originalMinSize = (typeof(options.minimumPanelSize) == "Vector2" and options.minimumPanelSize) or (sizeConstraint and sizeConstraint.MinSize) or Vector2.new(180, 150)
+	local state = {
+		id = stateId,
+		menuKey = options.menuKey,
+		part = part,
+		surface = surface,
+		container = container,
+		pivotObject = pivotObject,
+		hitObject = hitObject,
+		visibilityObject = visibilityObject,
+		canvasMode = canvasMode,
+		basePosition = originalPosition,
+		baseSize = originalSize,
+		anchorPoint = originalAnchor,
+		pixelSize = Vector2.new(480, 640),
+		canvasPixels = Vector2.new(480, 640),
+		baseCFrame = CFrame.new(),
+		pivotOffset = Vector3.zero,
+		rectCenter = Vector2.zero,
+		rectSize = Vector2.new(480, 640),
+		current = Vector2.zero,
+		velocity = Vector2.zero,
+		target = Vector2.zero,
+		hover = 0,
+		maxAngle = math.rad(math.clamp(tonumber(options.maxAngle) or 17, 2, 24)),
+		springSpeed = math.clamp(tonumber(options.springSpeed) or 17, 6, 28),
+		springDamping = math.clamp(tonumber(options.springDamping) or 0.82, 0.55, 1.1),
+		distance = tonumber(options.distance) or (8.5 - math.min(stateId, 30) * 0.004),
+		connection = nil,
+		positionConnection = nil,
+		sizeConnection = nil,
+		pivotPositionConnection = nil,
+		pivotSizeConnection = nil,
+		resizeTween = nil,
+		viewport = Vector2.zero,
+		cleaned = false,
+		minimumPanelSize = originalMinSize,
+		lastPartSize = part.Size,
+	}
+
+	-- Convert content-area coordinates to full-viewport coordinates only when
+	-- the source SurfaceRoot respected the Roblox top-bar inset. The conversion
+	-- is done once; drag/resize code can keep reading and writing Position.
+	if canvasMode == "viewport" and ownerSurfaceRoot:GetAttribute("SX_IgnoreGuiInset") ~= true then
+		local camera = Workspace.CurrentCamera
+		local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+		local topLeft, bottomRight = Vector2.zero, Vector2.zero
+		pcall(function() topLeft, bottomRight = game:GetService("GuiService"):GetGuiInset() end)
+		local usable = Vector2.new(
+			math.max(1, viewport.X - topLeft.X - bottomRight.X),
+			math.max(1, viewport.Y - topLeft.Y - bottomRight.Y)
+		)
+		container.Position = UDim2.new(
+			originalPosition.X.Scale * usable.X / math.max(viewport.X, 1), originalPosition.X.Offset + topLeft.X,
+			originalPosition.Y.Scale * usable.Y / math.max(viewport.Y, 1), originalPosition.Y.Offset + topLeft.Y
+		)
+		container.Size = UDim2.new(
+			originalSize.X.Scale * usable.X / math.max(viewport.X, 1), originalSize.X.Offset,
+			originalSize.Y.Scale * usable.Y / math.max(viewport.Y, 1), originalSize.Y.Offset
+		)
+		state.basePosition = container.Position
+		state.baseSize = container.Size
+	end
+
+	-- The full-viewport mode preserves each menu's existing screen-space layout.
+	-- The main Sector X root uses panel mode and retains its logical drag setters.
+	container.Parent = surface
+	if canvasMode == "panel" then
+		container.AnchorPoint = Vector2.zero
+		container.Position = UDim2.fromScale(0, 0)
+		container.Size = UDim2.fromScale(1, 1)
+		container.Rotation = 0
+		if sizeConstraint and sizeConstraint.Parent then
+			sizeConstraint.MinSize = Vector2.new(1, 1)
+			sizeConstraint.MaxSize = Vector2.new(4096, 4096)
+		end
+	end
+
+	local function getViewport()
+		local camera = Workspace.CurrentCamera
+		return camera, camera and camera.ViewportSize or Vector2.new(1280, 720)
+	end
+
+	local function sizeFromUDim2(size, viewport)
+		return Vector2.new(
+			math.max(1, size.X.Scale * viewport.X + size.X.Offset),
+			math.max(1, size.Y.Scale * viewport.Y + size.Y.Offset)
+		)
+	end
+
+	local function rectFromUDim2(position, size, anchorPoint, viewport)
+		local pixelSize = sizeFromUDim2(size, viewport)
+		local left = position.X.Scale * viewport.X + position.X.Offset - anchorPoint.X * pixelSize.X
+		local top = position.Y.Scale * viewport.Y + position.Y.Offset - anchorPoint.Y * pixelSize.Y
+		return Vector2.new(left + pixelSize.X * 0.5, top + pixelSize.Y * 0.5), pixelSize
+	end
+
+	local function rectFromObject(object, fallbackPosition, fallbackSize, fallbackAnchor, viewport)
+		if object and object.Parent then
+			local absPos = object.AbsolutePosition
+			local absSize = object.AbsoluteSize
+			if absSize.X > 0 and absSize.Y > 0 then
+				return absPos + absSize * 0.5, absSize
+			end
+		end
+		return rectFromUDim2(fallbackPosition, fallbackSize, fallbackAnchor, viewport)
+	end
+
+	local function updateGeometry(animateResize)
+		if state.cleaned then return end
+		local camera, viewport = getViewport()
+		if not camera or viewport.X < 1 or viewport.Y < 1 then return end
+		state.viewport = viewport
+
+		local fov = math.rad(camera.FieldOfView)
+		local frustumHeight = 2 * state.distance * math.tan(fov * 0.5)
+		local aspect = viewport.X / math.max(viewport.Y, 1)
+		local worldPerPixel = frustumHeight / math.max(viewport.Y, 1)
+		local targetPartSize
+
+		if canvasMode == "viewport" then
+			state.canvasPixels = viewport
+			surface.CanvasSize = viewport
+			targetPartSize = Vector3.new(math.max(frustumHeight * aspect, 0.05), math.max(frustumHeight, 0.05), 0.04)
+			state.rectCenter, state.pixelSize = rectFromObject(
+				pivotObject, state.basePosition, state.baseSize, state.anchorPoint, viewport
+			)
+			local hitCenter, hitSize = rectFromObject(
+				hitObject, state.basePosition, state.baseSize, state.anchorPoint, viewport
+			)
+			state.hitCenter = hitCenter
+			state.hitSize = hitSize
+			state.pivotOffset = Vector3.new(
+				(state.rectCenter.X - viewport.X * 0.5) * worldPerPixel,
+				(viewport.Y * 0.5 - state.rectCenter.Y) * worldPerPixel,
+				0
+			)
+			state.baseCFrame = camera.CFrame * CFrame.new(0, 0, -state.distance)
+		else
+			local requested = sizeFromUDim2(state.baseSize, viewport)
+			local minSize = state.minimumPanelSize or Vector2.new(180, 150)
+			local maxSize = Vector2.new(math.min(960, viewport.X * 0.94), math.min(680, viewport.Y * 0.94))
+			local panelPixels = Vector2.new(
+				math.clamp(requested.X, math.min(minSize.X, maxSize.X), maxSize.X),
+				math.clamp(requested.Y, math.min(minSize.Y, maxSize.Y), maxSize.Y)
+			)
+			state.pixelSize = panelPixels
+			state.canvasPixels = panelPixels
+			surface.CanvasSize = panelPixels
+			state.rectCenter, state.rectSize = rectFromUDim2(state.basePosition, state.baseSize, state.anchorPoint, viewport)
+			state.hitCenter, state.hitSize = state.rectCenter, state.rectSize
+			local offsetX = (state.rectCenter.X / math.max(viewport.X, 1) - 0.5) * frustumHeight * aspect
+			local offsetY = (0.5 - state.rectCenter.Y / math.max(viewport.Y, 1)) * frustumHeight
+			state.baseCFrame = camera.CFrame * CFrame.new(offsetX, offsetY, -state.distance)
+			targetPartSize = Vector3.new(
+				math.max(frustumHeight * (panelPixels.X / math.max(viewport.Y, 1)), 0.05),
+				math.max(frustumHeight * (panelPixels.Y / math.max(viewport.Y, 1)), 0.05),
+				0.04
+			)
+		end
+
+		if animateResize and part.Parent and (targetPartSize - state.lastPartSize).Magnitude > 0.001 then
+			if state.resizeTween then pcall(function() state.resizeTween:Cancel() end) end
+			state.resizeTween = TweenService:Create(part, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = targetPartSize})
+			state.lastPartSize = targetPartSize
+			state.resizeTween:Play()
+		else
+			part.Size = targetPartSize
+			state.lastPartSize = targetPartSize
+		end
+	end
+
+	state.updateGeometry = updateGeometry
+	state.setPosition = function(position)
+		if typeof(position) ~= "UDim2" then return end
+		state.basePosition = position
+		if canvasMode == "viewport" then
+			container.Position = position
+		else
+			updateGeometry(false)
+		end
+	end
+	state.setSize = function(size, animateResize)
+		if typeof(size) ~= "UDim2" then return end
+		state.baseSize = size
+		if canvasMode == "viewport" then
+			container.Size = size
+		else
+			updateGeometry(animateResize == true)
+		end
+	end
+	state.isPointerInside = function(pointer)
+		local _, viewport = getViewport()
+		pointer = pointer or (UserInputService.MouseEnabled and sxGetSurfacePointerPosition())
+		if not pointer then return false end
+		local center = state.hitCenter or state.rectCenter
+		local size = state.hitSize or state.pixelSize
+		if not center or not size then return false end
+		return pointer.X >= center.X - size.X * 0.5 and pointer.X <= center.X + size.X * 0.5
+			and pointer.Y >= center.Y - size.Y * 0.5 and pointer.Y <= center.Y + size.Y * 0.5
+	end
+
+	local function refreshViewportLayout()
+		if state.cleaned or canvasMode ~= "viewport" then return end
+		state.basePosition = container.Position
+		state.baseSize = container.Size
+		state.anchorPoint = container.AnchorPoint
+		updateGeometry(false)
+	end
+
+	if canvasMode == "viewport" then
+		state.positionConnection = container:GetPropertyChangedSignal("Position"):Connect(refreshViewportLayout)
+		state.sizeConnection = container:GetPropertyChangedSignal("Size"):Connect(refreshViewportLayout)
+		if pivotObject ~= container then
+			state.pivotPositionConnection = pivotObject:GetPropertyChangedSignal("Position"):Connect(updateGeometry)
+			state.pivotSizeConnection = pivotObject:GetPropertyChangedSignal("Size"):Connect(updateGeometry)
+		end
+	end
+
+	state.cleanup = function()
+		if state.cleaned then return end
+		state.cleaned = true
+		for _, connectionName in ipairs({"connection", "positionConnection", "sizeConnection", "pivotPositionConnection", "pivotSizeConnection"}) do
+			local connection = state[connectionName]
+			if connection then pcall(function() connection:Disconnect() end); state[connectionName] = nil end
+		end
+		if state.resizeTween then pcall(function() state.resizeTween:Cancel() end); state.resizeTween = nil end
+		if surface then SXState.managedSurfaceGuis[surface] = nil end
+		if part then
+			if SXState.surfaceInputAdornees then SXState.surfaceInputAdornees[part] = nil end
+			pcall(function() part.CanQuery = false end)
+		end
+		if surface and surface.Parent then pcall(function() surface:Destroy() end) end
+		if part and part.Parent then pcall(function() part:Destroy() end) end
+		if SXState.card3DTiltStates then SXState.card3DTiltStates[container] = nil end
+		if state.menuKey and SXState.card3DTiltByKey and SXState.card3DTiltByKey[state.menuKey] == state then
+			SXState.card3DTiltByKey[state.menuKey] = nil
+		end
+		if SXState.card3DTilt == state then SXState.card3DTilt = nil end
+		if SXState.card3DTiltCleanup == state.cleanup then SXState.card3DTiltCleanup = nil end
+	end
+
+	SXState.card3DTiltStates[container] = state
+	if state.menuKey then SXState.card3DTiltByKey[state.menuKey] = state end
+	-- Only the actual Sector X main window may own the legacy global controller.
+	-- Auxiliary panel-canvas cards (Player Status, music overlays, popups) keep
+	-- their state in card3DTiltStates/card3DTiltByKey and must never replace the
+	-- controller used by close/reopen, minimize, drag and resize for MainWindow.
+	if options.primaryController == true then
+		SXState.card3DTilt = state
+	end
+
+	updateGeometry(false)
+	state.connection = RunService.RenderStepped:Connect(function(dt)
+		if state.cleaned then return end
+		if not container.Parent or not pivotObject.Parent or not hitObject.Parent or not part.Parent or not surface.Parent then
+			state.cleanup()
+			return
+		end
+
+		local camera, viewport = getViewport()
+		if not camera then return end
+		if viewport ~= state.viewport then updateGeometry(false) end
+		if canvasMode == "viewport" then
+			state.rectCenter, state.pixelSize = rectFromObject(pivotObject, state.basePosition, state.baseSize, state.anchorPoint, viewport)
+			state.hitCenter, state.hitSize = rectFromObject(hitObject, state.basePosition, state.baseSize, state.anchorPoint, viewport)
+			local worldPerPixel = (2 * state.distance * math.tan(math.rad(camera.FieldOfView) * 0.5)) / math.max(viewport.Y, 1)
+			state.pivotOffset = Vector3.new(
+				(state.rectCenter.X - viewport.X * 0.5) * worldPerPixel,
+				(viewport.Y * 0.5 - state.rectCenter.Y) * worldPerPixel,
+				0
+			)
+			state.baseCFrame = camera.CFrame * CFrame.new(0, 0, -state.distance)
+		else
+			-- Panel mode must also follow the current camera every frame. Previously
+			-- its CFrame was only calculated at creation/drag/resize time, so walking
+			-- or rotating the camera left the anchored Part behind in Workspace;
+			-- it looked like the menu had dropped onto the floor. Re-project the
+			-- saved screen-space center onto the current camera frustum every frame.
+			local fov = math.rad(camera.FieldOfView)
+			local frustumHeight = 2 * state.distance * math.tan(fov * 0.5)
+			local aspect = viewport.X / math.max(viewport.Y, 1)
+			local offsetX = (state.rectCenter.X / math.max(viewport.X, 1) - 0.5) * frustumHeight * aspect
+			local offsetY = (0.5 - state.rectCenter.Y / math.max(viewport.Y, 1)) * frustumHeight
+			state.baseCFrame = camera.CFrame * CFrame.new(offsetX, offsetY, -state.distance)
+		end
+
+		local visible = visibilityObject and visibilityObject.Parent and visibilityObject.Visible ~= false
+		visible = visible and ownerSurfaceRoot.Parent ~= nil and ownerSurfaceRoot.Visible and not state.cleaned
+		surface.Enabled = visible
+		-- Keep only this panel-sized Card3DTilt carrier queryable while visible.
+		-- The shared full-screen SurfaceRoot uses its established baseline separately.
+		part.CanQuery = visible
+		if not visible then
+			state.target = Vector2.zero
+		else
+			local pointer = UserInputService.MouseEnabled and sxGetSurfacePointerPosition() or nil
+			local primaryHeaderHeld = canvasMode == "panel" and SXState.headerDrag and SXState.headerDrag.holding == true
+			if pointer and not primaryHeaderHeld and not SXState.menuDragging and not SXState.menuResizing and state.isPointerInside(pointer) then
+				local center = state.hitCenter or state.rectCenter
+				local size = state.hitSize or state.pixelSize
+				local nx = math.clamp((pointer.X - center.X) / math.max(size.X * 0.5, 1), -1, 1)
+				local ny = math.clamp((center.Y - pointer.Y) / math.max(size.Y * 0.5, 1), -1, 1)
+				state.target = Vector2.new(-ny * state.maxAngle, nx * state.maxAngle)
+			else
+				state.target = Vector2.zero
+			end
+		end
+
+		-- Stable closed-form damped spring. The previous explicit-Euler update could
+		-- overshoot badly on a frame hitch (dt ~= 0.05), making the card snap almost
+		-- edge-on and look as if it had fallen. This solution remains bounded and
+		-- frame-rate independent for mouse and touch movement.
+		local step = math.clamp(dt, 0, 0.05)
+		local omega = math.max(state.springSpeed, 1)
+		local damping = math.clamp(state.springDamping, 0.55, 1.1)
+		local displacement = state.current - state.target
+		local springVelocity = state.velocity
+		local nextDisplacement
+		local nextVelocity
+		if damping < 0.999 then
+			local dampedFrequency = omega * math.sqrt(math.max(1 - damping * damping, 0.0001))
+			local decay = math.exp(-damping * omega * step)
+			local cosine = math.cos(dampedFrequency * step)
+			local sine = math.sin(dampedFrequency * step)
+			local sineTerm = (springVelocity + displacement * (damping * omega)) / dampedFrequency
+			nextDisplacement = (displacement * cosine + sineTerm * sine) * decay
+			nextVelocity = (springVelocity * cosine
+				- (springVelocity * (damping * omega) + displacement * (omega * omega)) / dampedFrequency * sine) * decay
+		else
+			local decay = math.exp(-omega * step)
+			local temp = springVelocity + displacement * omega
+			nextDisplacement = (displacement + temp * step) * decay
+			nextVelocity = (springVelocity - temp * (omega * step)) * decay
+		end
+		local maximumTilt = state.maxAngle * 1.02
+		local nextX = math.clamp(state.target.X + nextDisplacement.X, -maximumTilt, maximumTilt)
+		local nextY = math.clamp(state.target.Y + nextDisplacement.Y, -maximumTilt, maximumTilt)
+		local nextVX = (nextX ~= state.target.X + nextDisplacement.X) and 0 or nextVelocity.X
+		local nextVY = (nextY ~= state.target.Y + nextDisplacement.Y) and 0 or nextVelocity.Y
+		state.current = Vector2.new(nextX, nextY)
+		state.velocity = Vector2.new(nextVX, nextVY)
+		state.hover += ((state.target.Magnitude > 0.001 and 1 or 0) - state.hover) * math.min(step * 10, 1)
+
+		-- Keep the display carrier physically locked. User input only changes
+		-- the camera-relative CFrame; it must never become an unanchored world part.
+		if not part.Anchored then part.Anchored = true end
+		if part.Parent ~= Workspace then part.Parent = Workspace end
+		part.CanCollide = false
+		part.CanTouch = false
+		-- Card3DTilt CanQuery is set from this panel visibility above.
+		part.AssemblyLinearVelocity = Vector3.zero
+		part.AssemblyAngularVelocity = Vector3.zero
+
+		if canvasMode == "viewport" then
+			part.CFrame = state.baseCFrame
+				* CFrame.new(state.pivotOffset)
+				* CFrame.Angles(state.current.X, state.current.Y, 0)
+				* CFrame.new(-state.pivotOffset)
+		else
+			part.CFrame = state.baseCFrame * CFrame.Angles(state.current.X, state.current.Y, 0)
+		end
+	end)
+
+	container.Destroying:Connect(state.cleanup)
+	if pivotObject ~= container then pivotObject.Destroying:Connect(state.cleanup) end
+	ownerSurfaceRoot.Destroying:Connect(state.cleanup)
+	return state
+end
+
+local function sxGetMenuContainer(rootObj)
+	if typeof(rootObj) ~= "Instance" then return nil end
+	if rootObj:IsA("GuiObject") and not sxIsSurfaceRoot(rootObj) then return rootObj end
+	if not sxIsSurfaceRoot(rootObj) then return nil end
+
+	local function isOverlayCandidate(object)
+		local name = string.lower(object.Name)
+		return name:find("overlay", 1, true) or name:find("backdrop", 1, true)
+			or name:find("scrim", 1, true) or name:find("dimmer", 1, true)
+			or name:find("clickblock", 1, true)
+	end
+
+	for _, preferredName in ipairs({"Main", "MainWindow", "MainFrame", "ObsidianMain", "MainPanel", "RootFrame", "Window", "Panel", "Frame"}) do
+		local found = rootObj:FindFirstChild(preferredName)
+		if found and found:IsA("GuiObject") and not isOverlayCandidate(found) then return found end
+	end
+
+	local best, bestArea = nil, -1
+	for _, child in ipairs(rootObj:GetChildren()) do
+		if child:IsA("GuiObject") and not isOverlayCandidate(child) then
+			local size = child.AbsoluteSize
+			local area = size.X * size.Y
+			if area > bestArea then best, bestArea = child, area end
+		end
+	end
+	return best
+end
+
+local function sxHideSidebarBackgrounds(container)
+	if not container or not container:IsA("GuiObject") then return end
+	for _, candidate in ipairs(container:GetDescendants()) do
+		if candidate:IsA("Frame") or candidate:IsA("ScrollingFrame") then
+			local namedRail = sxIsSidebarPanelName(candidate.Name)
+			local position = candidate.Position
+			local size = candidate.Size
+			local geometricRail = candidate.Parent == container
+				and position.X.Scale <= 0.04 and position.X.Offset <= 18
+				and position.Y.Scale <= 0.05 and math.abs(position.Y.Offset) <= 14
+				and size.X.Scale >= 0.14 and size.X.Scale <= 0.36
+				and size.Y.Scale >= 0.76
+			if namedRail or geometricRail then
+				candidate:SetAttribute("SX_TransparentSidebarRail", true)
+				candidate.BackgroundTransparency = 1
+				candidate.BorderSizePixel = 0
+				candidate.ClipsDescendants = true
+				local stroke = candidate:FindFirstChildOfClass("UIStroke")
+				if stroke then stroke.Transparency = 1 end
+			end
+		end
+	end
+end
+
+-- Give every standalone menu root the same animated outer border as the music panel.
+-- Existing animated strokes are reused; a single shared RenderStepped loop drives
+-- newly-created gradients through SXState.shimmerEntries (no per-window render loop).
+local function sxEnsureAnimatedOuterStroke(container, speed)
+	if typeof(container) ~= "Instance" or not container:IsA("GuiObject") or not container.Parent then
+		return nil
+	end
+	local stroke = container:FindFirstChild("SX_AnimatedOuterStroke")
+	if not stroke or not stroke:IsA("UIStroke") then
+		stroke = container:FindFirstChildOfClass("UIStroke")
+	end
+	if not stroke then
+		stroke = Instance.new("UIStroke")
+		stroke.Name = "SX_AnimatedOuterStroke"
+		stroke.Thickness = 1.45
+		stroke.Transparency = 0.12
+		stroke.Color = SHINY_UI.BORDER
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Parent = container
+	end
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	if stroke.Transparency > 0.32 then stroke.Transparency = 0.14 end
+	if not stroke:GetAttribute("SX_AnimatedOuterStrokeBound") then
+		local gradient = stroke:FindFirstChildOfClass("UIGradient")
+		if not gradient then
+			gradient = Instance.new("UIGradient")
+			gradient.Name = "SX_AnimatedOuterStrokeGradient"
+			gradient.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(95, 95, 105)),
+				ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(0.55, Color3.fromRGB(210, 235, 255)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(95, 95, 105)),
+			})
+			gradient.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.25),
+				NumberSequenceKeypoint.new(0.5, 0.02),
+				NumberSequenceKeypoint.new(1, 0.25),
+			})
+			gradient.Rotation = 25
+			gradient.Parent = stroke
+			table.insert(SXState.shimmerEntries, {
+				grad = gradient,
+				speed = speed or 1.65,
+				phase = math.random() * 6.28,
+			})
+		end
+		stroke:SetAttribute("SX_AnimatedOuterStrokeBound", true)
+	end
+	container:SetAttribute("SX_AnimatedOuterStrokeBound", true)
+	return stroke
+end
+
+local function applyShinyStyleToMenu(rootObj, menuKey)
+	local container = sxGetMenuContainer(rootObj)
+	if not container then return end
+
+	if attachMenuBg then
+		attachMenuBg(container, menuKey, false)
+	end
+
+	-- Full-size menu windows share the Sector X base dimensions. Compact utility
+	-- popovers (Magnet/Fling) retain their purpose-sized dimensions.
+	if menuKey == "AldyFPPCombat" then
+		container.Size = UDim2.fromScale(0.214, 0.431)
+	end
+
+	-- Standardize the root anchor while preserving its current on-screen center.
+	-- Existing draggable positions and per-menu sizes are deliberately retained.
+	if container.Name == "Main" or container.Name == "MainFrame" or container.Name == "MainWindow" or menuKey == "SectorX_FlingCoreGui" then
+		if container.AnchorPoint ~= Vector2.new(0.5, 0.5) and container.AbsoluteSize.X > 0 and container.AbsoluteSize.Y > 0 then
+			local parentPosition = Vector2.zero
+			local parentSize = Vector2.new(1280, 720)
+			if container.Parent and container.Parent:IsA("GuiObject") then
+				parentPosition = container.Parent.AbsolutePosition
+				parentSize = container.Parent.AbsoluteSize
+			elseif Workspace.CurrentCamera then
+				parentSize = Workspace.CurrentCamera.ViewportSize
+			end
+			if parentSize.X > 0 and parentSize.Y > 0 then
+				local center = container.AbsolutePosition + container.AbsoluteSize * 0.5 - parentPosition
+				container.AnchorPoint = Vector2.new(0.5, 0.5)
+				container.Position = UDim2.fromScale(center.X / parentSize.X, center.Y / parentSize.Y)
+			end
+		end
+	end
+
+	sxHideSidebarBackgrounds(container)
+	sxStyleMenuObject(container, true)
+	for _, descendant in ipairs(container:GetDescendants()) do
+		sxStyleMenuObject(descendant, descendant == container:FindFirstChildOfClass("UIStroke"))
+	end
+	-- Apply the moving border after theme styling so the root frame is always outlined.
+	-- If the menu already owns an animated UIStroke, this reuses it without duplication.
+	sxEnsureAnimatedOuterStroke(container, 1.65)
+
+	SXState.styledMenuRoots = SXState.styledMenuRoots or {}
+	SXState.styledMenuRoots[container] = menuKey
+	-- Menus can create rows/cards/buttons after opening; style those too.
+	if not container:GetAttribute("SX_MenuStyleBound") then
+		container:SetAttribute("SX_MenuStyleBound", true)
+		local addedConnection = container.DescendantAdded:Connect(function(descendant)
+			task.defer(function()
+				if descendant and descendant.Parent and container.Parent then
+					if descendant.Parent == container then sxHideSidebarBackgrounds(container) end
+					sxStyleMenuObject(descendant, false)
+				end
+			end)
+		end)
+		container.Destroying:Connect(function()
+			if addedConnection and addedConnection.Connected then addedConnection:Disconnect() end
+			if SXState.styledMenuRoots then SXState.styledMenuRoots[container] = nil end
+		end)
+	end
+
+	-- Remove legacy 2D pressure bevels from auxiliary menus. Those four edge
+	-- frames produced bright white strips on the card sides. True Card3DTilt
+	-- remains the only depth effect for these menus.
+	local legacyDepthState = SXState.menuDepthStates and SXState.menuDepthStates[container]
+	if legacyDepthState then
+		if legacyDepthState.connection then pcall(function() legacyDepthState.connection:Disconnect() end) end
+		for _, edge in ipairs({legacyDepthState.topEdge, legacyDepthState.bottomEdge, legacyDepthState.leftEdge, legacyDepthState.rightEdge}) do
+			if edge and edge.Parent then pcall(function() edge:Destroy() end) end
+		end
+		if legacyDepthState.depthScale and legacyDepthState.depthScale.Parent then
+			pcall(function() legacyDepthState.depthScale:Destroy() end)
+		end
+		if legacyDepthState.gradient and legacyDepthState.gradient.Parent then
+			pcall(function() legacyDepthState.gradient:Destroy() end)
+		end
+		SXState.menuDepthStates[container] = nil
+	end
+	for _, legacyName in ipairs({"SX_PressTop", "SX_PressBottom", "SX_PressLeft", "SX_PressRight", "SX_DepthSurfaceScale"}) do
+		local legacyObject = container:FindFirstChild(legacyName, true)
+		if legacyObject then pcall(function() legacyObject:Destroy() end) end
+	end
+	local menuBgImage = container:FindFirstChild("SX_MenuBgImage")
+	if menuBgImage then
+		local oldDepthGradient = menuBgImage:FindFirstChild("SX_MenuDepthGradient")
+		if oldDepthGradient then pcall(function() oldDepthGradient:Destroy() end) end
+	end
+
+	-- Standalone menu windows share the same real 3D card surface. A full-screen
+	-- SurfaceGui canvas preserves their original Position/Size and existing
+	-- drag/resize code; only the visible panel area is used as the tilt pivot.
+	local ownerSurfaceRoot = sxIsSurfaceRoot(rootObj) and rootObj or sxFindSurfaceRoot(container)
+	if ownerSurfaceRoot and SXState.createCard3DTiltSurface then
+		task.defer(function()
+			if not ownerSurfaceRoot.Parent or not container.Parent then return end
+			if SXState.card3DTiltStates and SXState.card3DTiltStates[container] then return end
+			local liveContainer = sxGetMenuContainer(ownerSurfaceRoot) or container
+			if not liveContainer or not liveContainer.Parent or not liveContainer:IsA("GuiObject") then return end
+			local viewport = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+			local absoluteSize = liveContainer.AbsoluteSize
+			if absoluteSize.X < 96 or absoluteSize.Y < 64 then return end
+			if absoluteSize.X >= viewport.X * 0.985 and absoluteSize.Y >= viewport.Y * 0.985 then return end
+			local constraint = liveContainer:FindFirstChildWhichIsA("UISizeConstraint", true)
+			SXState.createCard3DTiltSurface(
+				liveContainer,
+				ownerSurfaceRoot,
+				liveContainer.Position,
+				liveContainer.Size,
+				constraint,
+				{canvasMode = "viewport", menuKey = menuKey, maxAngle = 14, springSpeed = 18, springDamping = 0.84}
+			)
+		end)
+	end
+end
+SXState.applyShinyStyleToMenu = applyShinyStyleToMenu
+
+local registeredMenuBackgrounds = {}
+
+local function getMenuBgImage(menuKey)
+	if not SX_MENU_BG_CONFIG.ENABLED then
+		return ""
+	end
+	local custom = menuKey and SX_MENU_BG_CONFIG.PER_MENU_IMAGES[menuKey]
+	if type(custom) == "string" and custom ~= "" and custom ~= "rbxassetid://0" then
+		return custom
+	end
+	local def = SX_MENU_BG_CONFIG.DEFAULT_IMAGE
+	if type(def) == "string" and def ~= "" and def ~= "rbxassetid://0" then
+		return def
+	end
+	return ""
+end
+
+local function refreshAllMenuBackgrounds()
+	for _, entry in ipairs(registeredMenuBackgrounds) do
+		local frame = entry.frame
+		local imgLabel = entry.imageLabel
+		local menuKey = entry.menuKey
+
+		if frame and frame.Parent and imgLabel and imgLabel.Parent then
+			if SX_MENU_BG_CONFIG.ENABLED then
+				-- The music bar is an image-backed glass strip: never tint its image with
+				-- an opaque root fill, including when a theme refresh occurs later.
+				frame.BackgroundTransparency = (menuKey == "TopMusicOverlay") and 1 or SHINY_UI.ROOT_TRANSPARENCY
+			end
+
+			local resolvedImage = getMenuBgImage(menuKey)
+			imgLabel.Image = resolvedImage
+			imgLabel.ImageTransparency = (menuKey == "TopMusicOverlay") and 0.035 or SX_MENU_BG_CONFIG.IMAGE_TRANSPARENCY
+			imgLabel.ScaleType = SX_MENU_BG_CONFIG.IMAGE_SCALE_TYPE
+			imgLabel.ZIndex = (menuKey == "TopMusicOverlay") and (frame.ZIndex + 1) or SX_MENU_BG_CONFIG.Z_INDEX
+			imgLabel.Visible = (SX_MENU_BG_CONFIG.ENABLED and resolvedImage ~= "")
+		end
+	end
+end
+
+attachMenuBg = function(containerFrame, menuKey, makeChildrenTransparent)
+	if not containerFrame or not containerFrame:IsA("GuiObject") then
+		return nil
+	end
+
+	-- Buat background frame utama transparan
+	containerFrame.BackgroundTransparency = 1
+
+	-- Opsional: buat panel/kontainer anak utama juga transparan agar gambar background terlihat tembus
+	if makeChildrenTransparent then
+		for _, child in ipairs(containerFrame:GetChildren()) do
+			if child:IsA("GuiObject") and child.Name ~= "SX_MenuBgImage" then
+				if child:IsA("Frame") or child:IsA("ScrollingFrame") then
+					pcall(function()
+						child.BackgroundTransparency = math.max(child.BackgroundTransparency, 0.28)
+					end)
+				end
+			end
+		end
+	end
+
+	local backgroundZIndex = (menuKey == "TopMusicOverlay") and (containerFrame.ZIndex + 1) or SX_MENU_BG_CONFIG.Z_INDEX
+	local backgroundImageTransparency = (menuKey == "TopMusicOverlay") and 0.035 or SX_MENU_BG_CONFIG.IMAGE_TRANSPARENCY
+	local existing = containerFrame:FindFirstChild("SX_MenuBgImage")
+	if existing and existing:IsA("ImageLabel") then
+		existing.Size = UDim2.fromScale(1, 1)
+		existing.Position = UDim2.fromScale(0, 0)
+		existing.BackgroundTransparency = 1
+		existing.BorderSizePixel = 0
+		existing.Active = false
+		existing.Selectable = false
+		existing.ZIndex = backgroundZIndex
+		existing.ScaleType = SX_MENU_BG_CONFIG.IMAGE_SCALE_TYPE
+		existing.ImageTransparency = backgroundImageTransparency
+		existing.ImageColor3 = Color3.new(1, 1, 1)
+		existing.Image = getMenuBgImage(menuKey)
+		existing.Visible = SX_MENU_BG_CONFIG.ENABLED and existing.Image ~= ""
+		local imageCorner = existing:FindFirstChildOfClass("UICorner") or Instance.new("UICorner")
+		imageCorner.CornerRadius = UDim.new(0, SX_MENU_BG_CONFIG.CORNER_RADIUS)
+		imageCorner.Parent = existing
+		return existing
+	end
+
+	local bgImg = Instance.new("ImageLabel")
+	bgImg.Name = "SX_MenuBgImage"
+	bgImg.Size = UDim2.fromScale(1, 1)
+	bgImg.Position = UDim2.fromScale(0, 0)
+	bgImg.BackgroundTransparency = 1
+	bgImg.BorderSizePixel = 0
+	bgImg.ZIndex = backgroundZIndex
+	bgImg.ScaleType = SX_MENU_BG_CONFIG.IMAGE_SCALE_TYPE
+	bgImg.ImageTransparency = backgroundImageTransparency
+	bgImg.ImageColor3 = Color3.new(1, 1, 1)
+	bgImg.Active = false
+	bgImg.Selectable = false
+	bgImg.Image = getMenuBgImage(menuKey)
+	bgImg.Visible = (SX_MENU_BG_CONFIG.ENABLED and bgImg.Image ~= "")
+	bgImg.Parent = containerFrame
+
+	local cornerObj = Instance.new("UICorner")
+	cornerObj.CornerRadius = UDim.new(0, SX_MENU_BG_CONFIG.CORNER_RADIUS)
+	cornerObj.Parent = bgImg
+
+	table.insert(registeredMenuBackgrounds, {
+		frame = containerFrame,
+		imageLabel = bgImg,
+		menuKey = menuKey,
+	})
+
+	return bgImg
+end
+
+SXState.SX_MENU_BG_CONFIG = SX_MENU_BG_CONFIG
+SXState.refreshAllMenuBackgrounds = refreshAllMenuBackgrounds
+SXState.attachMenuBg = attachMenuBg
+-- ==========================================================================
 
 -- ==================== [ALDY SECTOR X - UNIFIED SECURITY & STEALTH] ====================
 local CoreGui = game:GetService("CoreGui")
 local ScriptContext = game:GetService("ScriptContext")
 local VirtualUser = game:GetService("VirtualUser")
+
+-- Forward-declared CoreGui SurfaceRoot registry. Keeping the registry available
+-- to the parent helper lets it recover a root Frame after an older DEX action
+-- detached that Frame from its SurfaceGui.
+local CoreGuiContainer = nil
+local SX_SurfaceRootRecords = {}
+local SX_SurfaceRootByFrame = setmetatable({}, {__mode = "k"})
+local SX_SurfaceRootAdornee = nil
+local SX_SurfaceRootRenderConnection = nil
+local SX_SurfaceRootSerial = 0
+local SX_SurfaceLastViewport = Vector2.zero
+local sxUpdateSurfaceRootLayers
+
+-- All ALDYBEEE SECTOR X-owned SurfaceRoots are parented directly to CoreGui.
+local function getCoreGuiContainer()
+	local okCore, core = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	if okCore and typeof(core) == "Instance" then
+		local okName = pcall(function() return core.Name end)
+		if okName then return core end
+	end
+	return nil
+end
+
+local function findSurfaceRootRecord(gui)
+	local record = SX_SurfaceRootByFrame[gui]
+	if record and record.surface and not record.destroyed then
+		return record
+	end
+	for _, candidate in ipairs(SX_SurfaceRootRecords) do
+		if candidate and candidate.frame == gui and candidate.surface and not candidate.destroyed then
+			SX_SurfaceRootByFrame[gui] = candidate
+			return candidate
+		end
+	end
+	return nil
+end
+
+local sxEnsureSurfaceAdornee
+
+local function createReplacementSurfaceLayer(record, target)
+	if not record or not target then return nil end
+	local camera = Workspace.CurrentCamera
+	local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+	local surface = Instance.new("SurfaceGui")
+	surface.Name = record.surfaceName or ("ALDYBEEE_SURFACE_LAYER_" .. tostring(record.sequence or 0))
+	surface.Adornee = sxEnsureSurfaceAdornee()
+	surface.Face = Enum.NormalId.Back
+	surface.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+	surface.CanvasSize = viewport
+	surface.AlwaysOnTop = true
+	surface.LightInfluence = 0
+	surface.Active = true -- DEX controls use their own hit bounds; keep the layer interactive.
+	SXState.managedSurfaceGuis[surface] = true
+	surface.ClipsDescendants = false
+	surface.MaxDistance = 1000
+	surface.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	surface:SetAttribute("SX_SurfaceRootLayer", true)
+	surface:SetAttribute("SX_SurfaceRootSerial", record.sequence or 0)
+	surface:SetAttribute("SX_SurfaceRootSession", SX_SURFACE_ROOT_SESSION)
+	surface:SetAttribute("SX_LogicalGuiName", record.logicalName or "ALDYBEEE_SurfaceRoot")
+	local ok = pcall(function() surface.Parent = target end)
+	if not ok or surface.Parent ~= target then
+		pcall(function() surface:Destroy() end)
+		return nil
+	end
+	record.surface = surface
+	record.surfaceDestroyed = false
+	record.canvasSize = viewport
+	surface.Destroying:Connect(function()
+		if record.surface == surface then record.surfaceDestroyed = true end
+	end)
+	return surface
+end
+
+local function parentSurfaceRootToCoreGui(gui)
+	if not gui or not sxIsSurfaceRoot(gui) then
+		return false, "GUI root is not a managed SurfaceGui Frame"
+	end
+
+	local target = getCoreGuiContainer()
+	local record = findSurfaceRootRecord(gui)
+	local surface = record and record.surface or nil
+	if record and (record.surfaceDestroyed or not surface) then
+		surface = createReplacementSurfaceLayer(record, target)
+	end
+	if not surface then
+		local currentParent = gui.Parent
+		if currentParent and currentParent:IsA("SurfaceGui") then surface = currentParent end
+	end
+	if not target then
+		return false, "CoreGui service is unavailable"
+	end
+	if not surface or not surface:IsA("SurfaceGui") then
+		return false, "SurfaceRoot registry has no recoverable SurfaceGui layer"
+	end
+
+	local ok, err = pcall(function()
+		if surface.Parent ~= target then surface.Parent = target end
+		if gui.Parent ~= surface then gui.Parent = surface end
+	end)
+	if not ok then return false, tostring(err) end
+	if surface.Parent ~= target or gui.Parent ~= surface then
+		return false, "SurfaceRoot could not be restored inside CoreGui"
+	end
+	if record then
+		record.surfaceDestroyed = false
+		if not table.find(SX_SurfaceRootRecords, record) then table.insert(SX_SurfaceRootRecords, record) end
+	end
+	if sxUpdateSurfaceRootLayers then pcall(sxUpdateSurfaceRootLayers) end
+	return true
+end
+
+CoreGuiContainer = getCoreGuiContainer()
+
+-- ==================== [CORE GUI SURFACE ROOT MANAGER] ====================
+-- A single transparent camera-facing Part is shared by all SurfaceGui layers.
+-- Each logical UI root is a Frame; DisplayOrder is mapped to SurfaceGui.ZOffset.
+
+sxEnsureSurfaceAdornee = function()
+	if SX_SurfaceRootAdornee and SX_SurfaceRootAdornee.Parent then
+		return SX_SurfaceRootAdornee
+	end
+	local part = Instance.new("Part")
+	part.Name = "ALDYBEEE_SECTOR_X_SURFACE_CANVAS_ADORNEE"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = true -- Shared full-screen canvas; interactive controls are bounded by their GuiObjects.
+	part.CastShadow = false
+	part.Massless = true
+	part.Material = Enum.Material.SmoothPlastic
+	part.Color = Color3.new(0, 0, 0)
+	part.Transparency = 1
+	part.Size = Vector3.new(2, 1, 0.05)
+	part:SetAttribute("SX_SurfaceCanvasOwner", "ALDYBEEE_SECTOR_X")
+	part:SetAttribute("SX_SurfaceCanvasSession", SX_SURFACE_ROOT_SESSION)
+	part.Parent = Workspace
+	SXState.surfaceInputAdornees = SXState.surfaceInputAdornees or setmetatable({}, {__mode = "k"})
+	SXState.surfaceInputAdornees[part] = true
+	SX_SurfaceRootAdornee = part
+	return part
+end
+
+sxIsSurfaceRoot = function(object)
+	return typeof(object) == "Instance"
+		and object:IsA("Frame")
+		and object:GetAttribute("SX_SurfaceRoot") == true
+end
+
+sxFindSurfaceRoot = function(object)
+	local cursor = object
+	while cursor do
+		if sxIsSurfaceRoot(cursor) then return cursor end
+		cursor = cursor.Parent
+	end
+	return nil
+end
+
+sxUpdateSurfaceRootLayers = function()
+	local camera = Workspace.CurrentCamera
+	if not camera then return end
+	local viewport = camera.ViewportSize
+	if viewport.X < 2 or viewport.Y < 2 then return end
+	local adornee = sxEnsureSurfaceAdornee()
+	local distance = 2.25
+	local verticalFov = math.rad(camera.FieldOfView)
+	local worldHeight = 2 * math.tan(verticalFov * 0.5) * distance
+	local worldWidth = worldHeight * (viewport.X / viewport.Y)
+	adornee.Size = Vector3.new(worldWidth, worldHeight, 0.05)
+	adornee.CFrame = camera.CFrame * CFrame.new(0, 0, -distance)
+
+	local ordered = {}
+	for i = #SX_SurfaceRootRecords, 1, -1 do
+		local record = SX_SurfaceRootRecords[i]
+		if not record or record.destroyed or not record.frame then
+			table.remove(SX_SurfaceRootRecords, i)
+		elseif record.surface and not record.surfaceDestroyed then
+			table.insert(ordered, record)
+		end
+	end
+	table.sort(ordered, function(a, b)
+		if a.displayOrder == b.displayOrder then return a.sequence < b.sequence end
+		return a.displayOrder < b.displayOrder
+	end)
+
+	for index, record in ipairs(ordered) do
+		if record.canvasSize ~= viewport then
+			record.canvasSize = viewport
+			record.surface.CanvasSize = viewport
+		end
+		-- SurfaceGui.ZOffset layers surfaces sharing the same Adornee face.
+		record.surface.ZOffset = (index - 1) * 0.01
+	end
+	SX_SurfaceLastViewport = viewport
+end
+
+-- V14 INPUT REGRESSION FIX:
+-- Remove the V7+ global per-pointer SurfaceGui router. DEX uses a custom
+-- ClickSystem for Explorer rows and context menus; the router's broad hit-test
+-- did not consistently recognize those controls and left the DEX layer inactive.
+-- Restore the proven pre-V7 model: SurfaceGuis stay Active, while only actual
+-- GuiButtons/TextBoxes/Active GuiObjects receive input in their own bounds.
+-- Player Status is a non-Active 2D panel on the existing Sector X root, so it
+-- does not introduce a separate full-screen input surface.
+local SX_SurfaceInputCapture = nil
+local SX_SurfaceInputConnections = {}
+local function sxStopSurfaceInputRouter()
+    SX_SurfaceInputCapture = nil
+    -- Do not turn working CoreGui/DEX layers off during root cleanup.
+    for surface in pairs(SXState.managedSurfaceGuis or {}) do
+        if surface and surface.Parent then
+            pcall(function() surface.Active = true end)
+        end
+    end
+end
+
+sxSetSurfaceRootDisplayOrder = function(rootFrame, displayOrder)
+	local record = SX_SurfaceRootByFrame[rootFrame]
+	if not record then return false end
+	record.displayOrder = tonumber(displayOrder) or record.displayOrder or 0
+	rootFrame:SetAttribute("SX_DisplayOrder", record.displayOrder)
+	sxUpdateSurfaceRootLayers()
+	return true
+end
+
+sxApplySurfaceRootProperty = function(rootFrame, property, value)
+	if not sxIsSurfaceRoot(rootFrame) then
+		rootFrame[property] = value
+		return
+	end
+	if property == "Parent" then
+		-- The managed Frame must remain inside its SurfaceGui layer in CoreGui.
+		return
+	elseif property == "DisplayOrder" then
+		sxSetSurfaceRootDisplayOrder(rootFrame, value)
+	elseif property == "IgnoreGuiInset" then
+		rootFrame:SetAttribute("SX_IgnoreGuiInset", value == true)
+	elseif property == "ResetOnSpawn" then
+		-- Surface roots are executor-owned; no respawn cloning is required.
+	elseif property == "ZIndexBehavior" then
+		local surface = rootFrame.Parent
+		if surface and surface:IsA("SurfaceGui") then
+			surface.ZIndexBehavior = (value == 1) and Enum.ZIndexBehavior.Sibling or value
+		end
+	elseif property == "Enabled" then
+		rootFrame.Visible = value == true
+	else
+		rootFrame[property] = value
+	end
+end
+
+sxCreateSurfaceRoot = function(name, displayOrder)
+	CoreGuiContainer = getCoreGuiContainer() or CoreGuiContainer
+	if not CoreGuiContainer then
+		warn("[SECTOR X] CoreGui tidak tersedia; SurfaceGui root tidak dibuat.")
+		return nil
+	end
+	local adornee = sxEnsureSurfaceAdornee()
+	local camera = Workspace.CurrentCamera
+	local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+	SX_SurfaceRootSerial += 1
+	local serial = SX_SurfaceRootSerial
+
+	local surface = Instance.new("SurfaceGui")
+	surface.Name = "ALDYBEEE_SURFACE_LAYER_" .. tostring(serial)
+	surface.Adornee = adornee
+	surface.Face = Enum.NormalId.Back
+	surface.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+	surface.CanvasSize = viewport
+	surface.AlwaysOnTop = true
+	surface.LightInfluence = 0
+	surface.Active = true -- Restore the established CoreGui SurfaceRoot input behavior.
+	SXState.managedSurfaceGuis[surface] = true
+	surface.ClipsDescendants = false
+	surface.MaxDistance = 1000
+	surface:SetAttribute("SX_SurfaceRootLayer", true)
+	surface:SetAttribute("SX_SurfaceRootSerial", serial)
+	surface:SetAttribute("SX_SurfaceRootSession", SX_SURFACE_ROOT_SESSION)
+	surface:SetAttribute("SX_LogicalGuiName", name or ("ALDYBEEE_SurfaceRoot_" .. tostring(serial)))
+	local parentOk, parentErr = pcall(function() surface.Parent = CoreGuiContainer end)
+	if not parentOk or surface.Parent ~= CoreGuiContainer then
+		pcall(function() surface:Destroy() end)
+		warn("[SECTOR X] SurfaceGui layer gagal dipasang ke CoreGui: " .. tostring(parentErr))
+		return nil
+	end
+
+	local rootFrame = Instance.new("Frame")
+	rootFrame.Name = name or ("ALDYBEEE_SurfaceRoot_" .. tostring(serial))
+	rootFrame.BackgroundTransparency = 1
+	rootFrame.BorderSizePixel = 0
+	rootFrame.Position = UDim2.fromScale(0, 0)
+	rootFrame.Size = UDim2.fromScale(1, 1)
+	rootFrame.AnchorPoint = Vector2.zero
+	rootFrame.Visible = true
+	rootFrame.Active = false
+	rootFrame.ClipsDescendants = false
+	rootFrame.ZIndex = 1
+	rootFrame:SetAttribute("SX_SurfaceRoot", true)
+	rootFrame:SetAttribute("SX_SurfaceRootSerial", serial)
+	rootFrame:SetAttribute("SX_SurfaceRootSession", SX_SURFACE_ROOT_SESSION)
+	rootFrame:SetAttribute("SX_IgnoreGuiInset", true)
+	rootFrame:SetAttribute("SX_DisplayOrder", tonumber(displayOrder) or 0)
+	rootFrame:SetAttribute("SX_LogicalGuiName", name or ("ALDYBEEE_SurfaceRoot_" .. tostring(serial)))
+	rootFrame.Parent = surface
+
+	local record = {
+		frame = rootFrame,
+		surface = surface,
+		surfaceName = surface.Name,
+		logicalName = name or ("ALDYBEEE_SurfaceRoot_" .. tostring(serial)),
+		displayOrder = tonumber(displayOrder) or 0,
+		sequence = serial,
+		canvasSize = viewport,
+		destroyed = false,
+		surfaceDestroyed = false,
+	}
+	surface.Destroying:Connect(function()
+		if record.surface == surface then record.surfaceDestroyed = true end
+	end)
+	SX_SurfaceRootByFrame[rootFrame] = record
+	table.insert(SX_SurfaceRootRecords, record)
+	rootFrame.Destroying:Connect(function()
+		record.destroyed = true
+		SX_SurfaceRootByFrame[rootFrame] = nil
+		for i = #SX_SurfaceRootRecords, 1, -1 do
+			if SX_SurfaceRootRecords[i] == record then
+				table.remove(SX_SurfaceRootRecords, i)
+				break
+			end
+		end
+		if surface.Parent then pcall(function() surface:Destroy() end) end
+		if #SX_SurfaceRootRecords == 0 then
+			if SX_SurfaceRootRenderConnection then
+				SX_SurfaceRootRenderConnection:Disconnect()
+				SX_SurfaceRootRenderConnection = nil
+			end
+			sxStopSurfaceInputRouter()
+			if SX_SurfaceRootAdornee and SX_SurfaceRootAdornee.Parent then
+				pcall(function() SX_SurfaceRootAdornee:Destroy() end)
+			end
+			SX_SurfaceRootAdornee = nil
+		end
+	end)
+	sxUpdateSurfaceRootLayers()
+if not SX_SurfaceRootRenderConnection then
+		SX_SurfaceRootRenderConnection = RunService.RenderStepped:Connect(function()
+			if #SX_SurfaceRootRecords == 0 then return end
+			sxUpdateSurfaceRootLayers()
+				-- No global per-pointer router: DEX and menu SurfaceGui layers remain Active.
+		end)
+	end
+	return rootFrame
+end
+
+sxCreateUiInstance = function(className, name, displayOrder)
+	if className == SX_SURFACE_ROOT_CLASS or className == SX_LEGACY_ROOT_CLASS then
+		return sxCreateSurfaceRoot(name, displayOrder)
+	end
+	if className == ("Player" .. "Gui") or className == ("BasePlayer" .. "Gui") then
+		error("[SECTOR X] Player-owned GUI containers are disabled; CoreGui is the only supported host.", 2)
+	end
+	return Instance.new(className)
+end
+-- ========================================================================
 
 local SECURITY_CONFIG = {
 	ENABLE_WHITELIST = true, -- Sudah diaktifkan sesuai daftar kamu
@@ -90,21 +1885,8 @@ local function generateRandomName(length)
 	return table.concat(chars)
 end
 
-local function getStealthParent()
-	if SECURITY_CONFIG.USE_HIDDEN_CONTAINER then
-		local gethuiFunc = rawget(_G, "gethui") or gethui
-		if type(gethuiFunc) == "function" then
-			local ok, container = pcall(gethuiFunc)
-			if ok and container then return container end
-		end
-		local okCore = pcall(function() local _ = CoreGui.Name end)
-		if okCore then return CoreGui end
-	end
-	return Players.LocalPlayer:WaitForChild("PlayerGui")
-end
-
 local function stealthProtectGui(gui, logicalKey)
-	if not gui or not gui:IsA("ScreenGui") then return gui end
+	if not gui or not sxIsSurfaceRoot(gui) then return gui end
 
 	if logicalKey and StealthRegistry[logicalKey] and StealthRegistry[logicalKey] ~= gui then
 		pcall(function() StealthRegistry[logicalKey]:Destroy() end)
@@ -113,11 +1895,15 @@ local function stealthProtectGui(gui, logicalKey)
 	gui.Name = generateRandomName(SECURITY_CONFIG.RANDOM_NAME_LENGTH)
 
 	local protectFunc = (syn and syn.protect_gui) or rawget(_G, "protect_gui") or rawget(_G, "protectgui")
-	if type(protectFunc) == "function" then
-		pcall(protectFunc, gui)
+	if type(protectFunc) == "function" and gui.Parent then
+		pcall(protectFunc, gui.Parent)
 	end
 
-	gui.Parent = getStealthParent()
+	local parentOk, parentErr = parentSurfaceRootToCoreGui(gui)
+	if not parentOk then
+		warn("[SECTOR X] Gagal memasang SurfaceGui ke CoreGui: " .. tostring(parentErr))
+		return nil
+	end
 
 	StealthGuiSet[gui] = true
 	if logicalKey then StealthRegistry[logicalKey] = gui end
@@ -162,6 +1948,7 @@ if SECURITY_CONFIG.ENABLE_ANTI_AFK then
 end
 
 
+-- ==================== [ALDY SECTOR X - PANIC CLEANUP / RESOURCE LIFECYCLE] ====================
 local function runPanicCleanup()
 	if SXState.PanicTriggered then
 		return
@@ -187,6 +1974,47 @@ local function runPanicCleanup()
 		end)
 
 		SXState.shimmerConn = nil
+	end
+
+	if SXState.musicVisualizerConn then
+		pcall(function() SXState.musicVisualizerConn:Disconnect() end)
+		SXState.musicVisualizerConn = nil
+	end
+
+	if SXState.menuTiltConnection then
+		pcall(function()
+			SXState.menuTiltConnection:Disconnect()
+		end)
+		SXState.menuTiltConnection = nil
+	end
+
+	if SXState.card3DTiltCleanup then
+		pcall(SXState.card3DTiltCleanup)
+		SXState.card3DTiltCleanup = nil
+	end
+
+	if SXState.card3DTiltStates then
+		local statesToCleanup = {}
+		for _, state in pairs(SXState.card3DTiltStates) do
+			if state and type(state.cleanup) == "function" then
+				table.insert(statesToCleanup, state)
+			end
+		end
+		for _, state in ipairs(statesToCleanup) do pcall(state.cleanup) end
+		table.clear(SXState.card3DTiltStates)
+	end
+	if SXState.card3DTiltByKey then table.clear(SXState.card3DTiltByKey) end
+
+	if SXState.menuDepthStates then
+		for container, depthState in pairs(SXState.menuDepthStates) do
+			if depthState and depthState.connection then
+				pcall(function() depthState.connection:Disconnect() end)
+			end
+			if depthState and depthState.shadow and depthState.shadow.Parent then
+				pcall(function() depthState.shadow:Destroy() end)
+			end
+		end
+		table.clear(SXState.menuDepthStates)
 	end
 
 	if SXState.musicSound then
@@ -305,6 +2133,12 @@ local function runPanicCleanup()
 	_G.ALDYBEEE_DEX_LOADING = nil
 	_G.ALDYBEEE_DEX_TOGGLE = nil
 	_G.ALDYBEEE_DEX_UNINIT = nil
+	_G.ALDYBEEE_DEX_BUILD_TAG = nil
+
+	if SXState.playerStatusCleanup then
+		pcall(SXState.playerStatusCleanup)
+		SXState.playerStatusCleanup = nil
+	end
 
 	local mainGui = SectorXMainGui
 	SectorXMainGui = nil
@@ -455,1351 +2289,172 @@ if EXTRA_SECURITY.ENABLE_ANTI_VOID or EXTRA_SECURITY.ENABLE_ANTI_SIT then
 	end))
 end
 
-local function toggleAldybeeeSecurityTester()
-	local existing = getStealthGui("AldybeeSecurityTester")
-	if existing then
-		existing:Destroy()
-		return
-	end
-
-	local GuiService = game:GetService("GuiService")
-
-	-- ==================== [ALDY-OBSIDIAN-SHIMMER PALETTE (MATCH ALDY BLACK / SECTOR X)] ====================
-	local THEME = {
-		OBSIDIAN_BG = Color3.fromRGB(13, 13, 16),
-		SIDEBAR = Color3.fromRGB(16, 16, 20),
-		PANEL = Color3.fromRGB(20, 20, 25),
-		PANEL2 = Color3.fromRGB(26, 26, 32),
-		BUTTON = Color3.fromRGB(28, 28, 35),
-		BUTTON_ACTIVE = Color3.fromRGB(40, 42, 52),
-		STROKE = Color3.fromRGB(72, 74, 88),
-		TEXT = Color3.fromRGB(240, 242, 246),
-		MUTED = Color3.fromRGB(142, 146, 160),
-		ACCENT = Color3.fromRGB(195, 202, 218),
-		GREEN = Color3.fromRGB(85, 220, 145),
-		AMBER = Color3.fromRGB(245, 185, 75),
-		RED = Color3.fromRGB(235, 85, 95),
-		CYAN = Color3.fromRGB(95, 200, 245),
-	}
-
-	local BLACKLIST_KEYWORDS = {
-		"teleport", "tp", "place", "lobby", "server", "rejoin", "join",
-		"kick", "ban", "leave", "disconnect", "crash", "shutdown"
-	}
-
-	local ANNOUNCE_KEYWORDS = {
-		"announce", "notify", "alert", "broadcast", "msg", "message", "global", "banner"
-	}
-
-	local function getSectorXMainFrame()
-		local screenGui = SectorXMainGui
-		if not screenGui or not screenGui.Parent then
-			return nil
-		end
-		local frame = screenGui:FindFirstChild("MainWindow", true)
-		if frame and frame:IsA("GuiObject") then
-			return frame
-		end
-		return nil
-	end
-
-	local function getSectorXSize()
-		local frame = getSectorXMainFrame()
-		if frame then
-			local size = frame.AbsoluteSize
-			if size.X > 0 and size.Y > 0 then
-				return UDim2.fromOffset(math.floor(size.X + 0.5), math.floor(size.Y + 0.5))
-			end
-		end
-		return UDim2.fromScale(0.214, 0.431)
-	end
-
-	local DEFAULT_SIZE = getSectorXSize()
-	local MIN_SIZE = Vector2.new(260, 220)
-	local MAX_SIZE = Vector2.new(960, 680)
-	local HEADER_HEIGHT = 34
-	local SIDEBAR_WIDTH = 86
-
-	local shimmerEntries = {}
-	local activeConnections = {}
-	local liveRemoteConns = {}
-	local scannedRemotes = {}
-	local remoteStats = {}
-	local logDirty = false
-	local isFiringAll = false
-
-	local function trackConn(conn)
-		table.insert(activeConnections, conn)
-		return conn
-	end
-
-	local function hasKeyword(remote, keywords)
-		local nameLower = string.lower(remote.Name)
-		local fullLower = ""
-		pcall(function()
-			fullLower = string.lower(remote:GetFullName())
-		end)
-		for _, word in ipairs(keywords) do
-			if string.find(nameLower, word, 1, true) or string.find(fullLower, word, 1, true) then
-				return true
-			end
-		end
-		return false
-	end
-
-	local function isBlacklistedRemote(remote)
-		return hasKeyword(remote, BLACKLIST_KEYWORDS)
-	end
-
-	local function isAnnounceRemote(remote)
-		return hasKeyword(remote, ANNOUNCE_KEYWORDS)
-	end
-
-	local function formatArgs(...)
-		local n = select("#", ...)
-		if n == 0 then
-			return "(no args)"
-		end
-		local parts = {}
-		for i = 1, math.min(n, 4) do
-			local v = select(i, ...)
-			local t = typeof(v)
-			if t == "string" then
-				table.insert(parts, '"' .. string.sub(v, 1, 24) .. '"')
-			else
-				table.insert(parts, tostring(v))
-			end
-		end
-		if n > 4 then
-			table.insert(parts, "...")
-		end
-		return table.concat(parts, ", ")
-	end
-
-	local function parseExtraArgs(rawText)
-		local args = {}
-		if not rawText or rawText:match("^%s*$") then
-			return args
-		end
-		for token in string.gmatch(rawText, "([^,]+)") do
-			local trimmed = token:match("^%s*(.-)%s*$")
-			if trimmed == "true" then
-				table.insert(args, true)
-			elseif trimmed == "false" then
-				table.insert(args, false)
-			elseif trimmed == "nil" then
-				table.insert(args, nil)
-			elseif tonumber(trimmed) ~= nil then
-				table.insert(args, tonumber(trimmed))
-			else
-				table.insert(args, trimmed)
-			end
-		end
-		return args
-	end
-
-	local function addCorner(parent, radius)
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(0, radius or 8)
-		corner.Parent = parent
-		return corner
-	end
-
-	local function addStroke(parent, color, thickness, transparency)
-		local stroke = Instance.new("UIStroke")
-		stroke.Color = color or THEME.STROKE
-		stroke.Thickness = thickness or 1
-		stroke.Transparency = transparency or 0.45
-		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		stroke.Parent = parent
-		return stroke
-	end
-
-	local function addObsidianShimmer(parent, speed, rotation)
-		local grad = Instance.new("UIGradient")
-		grad.Rotation = rotation or 25
-		grad.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0.0, Color3.fromRGB(175, 180, 195)),
-			ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 255, 255)),
-			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(220, 225, 240)),
-			ColorSequenceKeypoint.new(1.0, Color3.fromRGB(160, 165, 180)),
-		})
-		grad.Parent = parent
-		table.insert(shimmerEntries, {
-			grad = grad,
-			phase = math.random() * math.pi * 2,
-			speed = speed or 1.4,
-		})
-		return grad
-	end
-
-	local function bindHoverSize(button, hoverScale, pressScale)
-		local uiScale = button:FindFirstChildOfClass("UIScale")
-		if not uiScale then
-			uiScale = Instance.new("UIScale")
-			uiScale.Scale = 1
-			uiScale.Parent = button
-		end
-
-		local hScale = hoverScale or 1.04
-		local pScale = pressScale or 0.95
-		local hoverTweenInfo = TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-		local pressTweenInfo = TweenInfo.new(0.09, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-
-		local isHovering = false
-		local currentTween = nil
-
-		local function playScale(target, info)
-			if currentTween then
-				currentTween:Cancel()
-			end
-			currentTween = TweenService:Create(uiScale, info, { Scale = target })
-			currentTween:Play()
-		end
-
-		button.MouseEnter:Connect(function()
-			isHovering = true
-			playScale(hScale, hoverTweenInfo)
-		end)
-
-		button.MouseLeave:Connect(function()
-			isHovering = false
-			playScale(1, hoverTweenInfo)
-		end)
-
-		button.MouseButton1Down:Connect(function()
-			playScale(pScale, pressTweenInfo)
-		end)
-
-		button.MouseButton1Up:Connect(function()
-			playScale(isHovering and hScale or 1, hoverTweenInfo)
-		end)
-	end
-
-	-- ==================== [GUI SETUP - STEALTH PROTECTED] ====================
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "AldybeeSecurityTester"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	stealthProtectGui(gui, "AldybeeSecurityTester")
-
-	local main = Instance.new("Frame")
-	main.Name = "MainFrame"
-	main.Size = DEFAULT_SIZE
-	main.Position = UDim2.fromScale(0.5, 0.5)
-	main.AnchorPoint = Vector2.new(0.5, 0.5)
-	main.BackgroundColor3 = THEME.OBSIDIAN_BG
-	main.BorderSizePixel = 0
-	main.ClipsDescendants = true
-	main.Parent = gui
-
-	addCorner(main, 12)
-	local mainStroke = addStroke(main, Color3.fromRGB(165, 170, 185), 1.4, 0.15)
-	addObsidianShimmer(mainStroke, 1.35, 28)
-
-	local mainScale = Instance.new("UIScale")
-	mainScale.Scale = 0.65
-	mainScale.Parent = main
-
-	-- ==================== [LEFT SIDEBAR (LOGO + TAB KIRI SAMA SEPERTI ALDY BLACK / SECTOR X)] ====================
-	local sidebar = Instance.new("Frame")
-	sidebar.Name = "Sidebar"
-	sidebar.Size = UDim2.new(0, SIDEBAR_WIDTH, 1, 0)
-	sidebar.Position = UDim2.new(0, 0, 0, 0)
-	sidebar.BackgroundColor3 = THEME.SIDEBAR
-	sidebar.BorderSizePixel = 0
-	sidebar.Parent = main
-	addCorner(sidebar, 12)
-
-	local sidebarRightFix = Instance.new("Frame")
-	sidebarRightFix.Size = UDim2.new(0, 10, 1, 0)
-	sidebarRightFix.Position = UDim2.new(1, -10, 0, 0)
-	sidebarRightFix.BackgroundColor3 = THEME.SIDEBAR
-	sidebarRightFix.BorderSizePixel = 0
-	sidebarRightFix.Parent = sidebar
-
-	local sidebarDivider = Instance.new("Frame")
-	sidebarDivider.Size = UDim2.new(0, 1, 1, 0)
-	sidebarDivider.Position = UDim2.new(1, -1, 0, 0)
-	sidebarDivider.BackgroundColor3 = THEME.STROKE
-	sidebarDivider.BackgroundTransparency = 0.6
-	sidebarDivider.BorderSizePixel = 0
-	sidebarDivider.Parent = sidebar
-
-	local brandLabel = Instance.new("TextLabel")
-	brandLabel.Name = "BrandTitle"
-	brandLabel.Size = UDim2.new(1, -8, 0, 44)
-	brandLabel.Position = UDim2.fromOffset(4, 10)
-	brandLabel.BackgroundTransparency = 1
-	brandLabel.Text = "ALDY\nSEC"
-	brandLabel.TextColor3 = THEME.TEXT
-	brandLabel.Font = Enum.Font.GothamBlack
-	brandLabel.TextSize = 15
-	brandLabel.LineHeight = 0.95
-	brandLabel.TextXAlignment = Enum.TextXAlignment.Center
-	brandLabel.TextYAlignment = Enum.TextYAlignment.Center
-	brandLabel.Parent = sidebar
-	addObsidianShimmer(brandLabel, 1.4, 18)
-
-	local tabContainer = Instance.new("Frame")
-	tabContainer.Name = "TabContainer"
-	tabContainer.Size = UDim2.new(1, -12, 1, -68)
-	tabContainer.Position = UDim2.fromOffset(6, 62)
-	tabContainer.BackgroundTransparency = 1
-	tabContainer.Parent = sidebar
-
-	local tabLayout = Instance.new("UIListLayout")
-	tabLayout.Padding = UDim.new(0, 6)
-	tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	tabLayout.Parent = tabContainer
-
-	local function makeSideTab(text, order, active)
-		local btn = Instance.new("TextButton")
-		btn.Size = UDim2.new(1, 0, 0, 28)
-		btn.BackgroundColor3 = active and THEME.BUTTON_ACTIVE or THEME.PANEL2
-		btn.BorderSizePixel = 0
-		btn.Text = text
-		btn.TextColor3 = active and THEME.TEXT or THEME.MUTED
-		btn.Font = Enum.Font.GothamBold
-		btn.TextSize = 10
-		btn.AutoButtonColor = false
-		btn.LayoutOrder = order
-		btn.Parent = tabContainer
-		addCorner(btn, 7)
-		local st = addStroke(btn, THEME.STROKE, 1, active and 0.35 or 0.7)
-		bindHoverSize(btn, 1.04, 0.95)
-		return btn, st
-	end
-
-	local testerTabBtn, testerTabStroke = makeSideTab("Tester", 1, true)
-	local announceTabBtn, announceTabStroke = makeSideTab("Announce", 2, false)
-	local logTabBtn, logTabStroke = makeSideTab("Log (0)", 3, false)
-
-	-- ==================== [TOP HEADER (DRAG + MINIMIZE + CLOSE WARNA PUTIH SAMA)] ====================
-	local header = Instance.new("TextButton")
-	header.Name = "Header"
-	header.Size = UDim2.new(1, -SIDEBAR_WIDTH, 0, HEADER_HEIGHT)
-	header.Position = UDim2.fromOffset(SIDEBAR_WIDTH, 0)
-	header.BackgroundTransparency = 1
-	header.BorderSizePixel = 0
-	header.Text = ""
-	header.AutoButtonColor = false
-	header.Parent = main
-
-	local dragLabel = Instance.new("TextLabel")
-	dragLabel.Size = UDim2.new(1, -64, 1, 0)
-	dragLabel.Position = UDim2.fromOffset(10, 0)
-	dragLabel.BackgroundTransparency = 1
-	dragLabel.Text = "DRAG"
-	dragLabel.TextColor3 = THEME.MUTED
-	dragLabel.Font = Enum.Font.GothamBold
-	dragLabel.TextSize = 9
-	dragLabel.TextXAlignment = Enum.TextXAlignment.Left
-	dragLabel.Parent = header
-
-	local minimizeBtn = Instance.new("TextButton")
-	minimizeBtn.Name = "MinimizeButton"
-	minimizeBtn.Size = UDim2.fromOffset(20, 20)
-	minimizeBtn.Position = UDim2.new(1, -48, 0.5, -10)
-	minimizeBtn.BackgroundColor3 = THEME.PANEL2
-	minimizeBtn.BorderSizePixel = 0
-	minimizeBtn.Text = "-"
-	minimizeBtn.TextColor3 = THEME.TEXT
-	minimizeBtn.Font = Enum.Font.GothamBold
-	minimizeBtn.TextSize = 12
-	minimizeBtn.AutoButtonColor = false
-	minimizeBtn.Parent = header
-	addCorner(minimizeBtn, 6)
-	addStroke(minimizeBtn, THEME.STROKE, 1, 0.45)
-	bindHoverSize(minimizeBtn, 1.08, 0.92)
-
-	local closeBtn = Instance.new("TextButton")
-	closeBtn.Name = "CloseButton"
-	closeBtn.Size = UDim2.fromOffset(20, 20)
-	closeBtn.Position = UDim2.new(1, -24, 0.5, -10)
-	closeBtn.BackgroundColor3 = THEME.PANEL2
-	closeBtn.BorderSizePixel = 0
-	closeBtn.Text = "x"
-	closeBtn.TextColor3 = THEME.TEXT -- Warna putih sama seperti tombol X di Sector X / Aldy Black
-	closeBtn.Font = Enum.Font.GothamBold
-	closeBtn.TextSize = 11
-	closeBtn.AutoButtonColor = false
-	closeBtn.Parent = header
-	addCorner(closeBtn, 6)
-	addStroke(closeBtn, THEME.STROKE, 1, 0.45)
-	bindHoverSize(closeBtn, 1.08, 0.92)
-
-	-- ==================== [RIGHT CONTENT AREA] ====================
-	local contentArea = Instance.new("Frame")
-	contentArea.Name = "ContentArea"
-	contentArea.Position = UDim2.fromOffset(SIDEBAR_WIDTH, HEADER_HEIGHT)
-	contentArea.Size = UDim2.new(1, -SIDEBAR_WIDTH, 1, -HEADER_HEIGHT)
-	contentArea.BackgroundTransparency = 1
-	contentArea.Parent = main
-
-	local sectionBar = Instance.new("Frame")
-	sectionBar.Name = "SectionBar"
-	sectionBar.Size = UDim2.new(1, -16, 0, 26)
-	sectionBar.Position = UDim2.fromOffset(8, 2)
-	sectionBar.BackgroundColor3 = THEME.PANEL
-	sectionBar.BorderSizePixel = 0
-	sectionBar.Parent = contentArea
-	addCorner(sectionBar, 7)
-	addStroke(sectionBar, THEME.STROKE, 1, 0.65)
-
-	local sectionTitle = Instance.new("TextLabel")
-	sectionTitle.Size = UDim2.new(1, -14, 1, 0)
-	sectionTitle.Position = UDim2.fromOffset(10, 0)
-	sectionTitle.BackgroundTransparency = 1
-	sectionTitle.Text = "SECURITY TESTER"
-	sectionTitle.TextColor3 = THEME.MUTED
-	sectionTitle.Font = Enum.Font.GothamBold
-	sectionTitle.TextSize = 10
-	sectionTitle.TextXAlignment = Enum.TextXAlignment.Left
-	sectionTitle.Parent = sectionBar
-
-	local pageHolder = Instance.new("Frame")
-	pageHolder.Name = "PageHolder"
-	pageHolder.Position = UDim2.fromOffset(0, 34)
-	pageHolder.Size = UDim2.new(1, 0, 1, -34)
-	pageHolder.BackgroundTransparency = 1
-	pageHolder.Parent = contentArea
-
-	-- ==================== [PAGE 1: TESTER] ====================
-	local testerPage = Instance.new("Frame")
-	testerPage.Name = "TesterPage"
-	testerPage.Size = UDim2.fromScale(1, 1)
-	testerPage.BackgroundTransparency = 1
-	testerPage.Visible = true
-	testerPage.Parent = pageHolder
-
-	local remoteBox = Instance.new("TextBox")
-	remoteBox.Size = UDim2.new(1, -74, 0, 28)
-	remoteBox.Position = UDim2.fromOffset(8, 2)
-	remoteBox.BackgroundColor3 = THEME.PANEL
-	remoteBox.BorderSizePixel = 0
-	remoteBox.PlaceholderText = "RemoteEvent name..."
-	remoteBox.Text = ""
-	remoteBox.TextColor3 = THEME.TEXT
-	remoteBox.PlaceholderColor3 = THEME.MUTED
-	remoteBox.Font = Enum.Font.Gotham
-	remoteBox.TextSize = 10
-	remoteBox.ClearTextOnFocus = false
-	remoteBox.Parent = testerPage
-	addCorner(remoteBox, 7)
-	addStroke(remoteBox, THEME.STROKE, 1, 0.6)
-
-	local scanBtn = Instance.new("TextButton")
-	scanBtn.Size = UDim2.new(0, 54, 0, 28)
-	scanBtn.Position = UDim2.new(1, -62, 0, 2)
-	scanBtn.BackgroundColor3 = THEME.BUTTON
-	scanBtn.BorderSizePixel = 0
-	scanBtn.Text = "Scan"
-	scanBtn.TextColor3 = THEME.TEXT
-	scanBtn.Font = Enum.Font.GothamBold
-	scanBtn.TextSize = 10
-	scanBtn.AutoButtonColor = false
-	scanBtn.Parent = testerPage
-	addCorner(scanBtn, 7)
-	addStroke(scanBtn, THEME.STROKE, 1, 0.5)
-	bindHoverSize(scanBtn, 1.05, 0.94)
-
-	local status = Instance.new("TextLabel")
-	status.Size = UDim2.new(1, -16, 0, 16)
-	status.Position = UDim2.fromOffset(8, 34)
-	status.BackgroundTransparency = 1
-	status.Text = "SCANNING..."
-	status.TextColor3 = THEME.ACCENT
-	status.Font = Enum.Font.GothamMedium
-	status.TextSize = 9
-	status.TextXAlignment = Enum.TextXAlignment.Left
-	status.TextTruncate = Enum.TextTruncate.AtEnd
-	status.Parent = testerPage
-
-	local remoteList = Instance.new("ScrollingFrame")
-	remoteList.Name = "RemoteList"
-	remoteList.Size = UDim2.new(1, -16, 1, -96)
-	remoteList.Position = UDim2.fromOffset(8, 52)
-	remoteList.BackgroundColor3 = THEME.PANEL
-	remoteList.BorderSizePixel = 0
-	remoteList.ScrollBarThickness = 3
-	remoteList.ScrollBarImageColor3 = THEME.STROKE
-	remoteList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	remoteList.CanvasSize = UDim2.new()
-	remoteList.Parent = testerPage
-	addCorner(remoteList, 8)
-	addStroke(remoteList, THEME.STROKE, 1, 0.6)
-
-	local listPad = Instance.new("UIPadding")
-	listPad.PaddingTop = UDim.new(0, 4)
-	listPad.PaddingBottom = UDim.new(0, 4)
-	listPad.PaddingLeft = UDim.new(0, 4)
-	listPad.PaddingRight = UDim.new(0, 4)
-	listPad.Parent = remoteList
-
-	local listLayout = Instance.new("UIListLayout")
-	listLayout.Padding = UDim.new(0, 4)
-	listLayout.Parent = remoteList
-
-	-- ==================== [PAGE 2: ANNOUNCE] ====================
-	local announcePage = Instance.new("Frame")
-	announcePage.Name = "AnnouncePage"
-	announcePage.Size = UDim2.fromScale(1, 1)
-	announcePage.BackgroundTransparency = 1
-	announcePage.Visible = false
-	announcePage.Parent = pageHolder
-
-	local targetInfo = Instance.new("TextLabel")
-	targetInfo.Size = UDim2.new(1, -16, 0, 22)
-	targetInfo.Position = UDim2.fromOffset(8, 2)
-	targetInfo.BackgroundColor3 = THEME.PANEL
-	targetInfo.BorderSizePixel = 0
-	targetInfo.Text = " Target: (Pilih remote di Tester / Log)"
-	targetInfo.TextColor3 = THEME.CYAN
-	targetInfo.Font = Enum.Font.GothamBold
-	targetInfo.TextSize = 9
-	targetInfo.TextXAlignment = Enum.TextXAlignment.Left
-	targetInfo.TextTruncate = Enum.TextTruncate.AtEnd
-	targetInfo.Parent = announcePage
-	addCorner(targetInfo, 6)
-	addStroke(targetInfo, THEME.STROKE, 1, 0.6)
-
-	local msgLabel = Instance.new("TextLabel")
-	msgLabel.Size = UDim2.new(1, -16, 0, 14)
-	msgLabel.Position = UDim2.fromOffset(8, 28)
-	msgLabel.BackgroundTransparency = 1
-	msgLabel.Text = "Pesan Announcement / Payload:"
-	msgLabel.TextColor3 = THEME.MUTED
-	msgLabel.Font = Enum.Font.GothamMedium
-	msgLabel.TextSize = 9
-	msgLabel.TextXAlignment = Enum.TextXAlignment.Left
-	msgLabel.Parent = announcePage
-
-	local announceBox = Instance.new("TextBox")
-	announceBox.Size = UDim2.new(1, -16, 0, 62)
-	announceBox.Position = UDim2.fromOffset(8, 44)
-	announceBox.BackgroundColor3 = THEME.PANEL
-	announceBox.BorderSizePixel = 0
-	announceBox.PlaceholderText = "Contoh: [ANNOUNCEMENT] Test Server!"
-	announceBox.Text = ""
-	announceBox.TextColor3 = THEME.TEXT
-	announceBox.PlaceholderColor3 = THEME.MUTED
-	announceBox.Font = Enum.Font.Gotham
-	announceBox.TextSize = 10
-	announceBox.TextXAlignment = Enum.TextXAlignment.Left
-	announceBox.TextYAlignment = Enum.TextYAlignment.Top
-	announceBox.TextWrapped = true
-	announceBox.MultiLine = true
-	announceBox.ClearTextOnFocus = false
-	announceBox.Parent = announcePage
-	addCorner(announceBox, 7)
-	addStroke(announceBox, THEME.STROKE, 1, 0.6)
-
-	local announcePad = Instance.new("UIPadding")
-	announcePad.PaddingTop = UDim.new(0, 6)
-	announcePad.PaddingLeft = UDim.new(0, 8)
-	announcePad.PaddingRight = UDim.new(0, 8)
-	announcePad.Parent = announceBox
-
-	local extraLabel = Instance.new("TextLabel")
-	extraLabel.Size = UDim2.new(1, -16, 0, 14)
-	extraLabel.Position = UDim2.fromOffset(8, 110)
-	extraLabel.BackgroundTransparency = 1
-	extraLabel.Text = "Argumen Tambahan (pisah koma):"
-	extraLabel.TextColor3 = THEME.MUTED
-	extraLabel.Font = Enum.Font.GothamMedium
-	extraLabel.TextSize = 9
-	extraLabel.TextXAlignment = Enum.TextXAlignment.Left
-	extraLabel.Parent = announcePage
-
-	local extraArgsBox = Instance.new("TextBox")
-	extraArgsBox.Size = UDim2.new(1, -16, 0, 26)
-	extraArgsBox.Position = UDim2.fromOffset(8, 126)
-	extraArgsBox.BackgroundColor3 = THEME.PANEL
-	extraArgsBox.BorderSizePixel = 0
-	extraArgsBox.PlaceholderText = "Opsional: 5, true"
-	extraArgsBox.Text = ""
-	extraArgsBox.TextColor3 = THEME.TEXT
-	extraArgsBox.PlaceholderColor3 = THEME.MUTED
-	extraArgsBox.Font = Enum.Font.Code
-	extraArgsBox.TextSize = 10
-	extraArgsBox.ClearTextOnFocus = false
-	extraArgsBox.Parent = announcePage
-	addCorner(extraArgsBox, 7)
-	addStroke(extraArgsBox, THEME.STROKE, 1, 0.6)
-
-	local announceStatus = Instance.new("TextLabel")
-	announceStatus.Size = UDim2.new(1, -16, 0, 32)
-	announceStatus.Position = UDim2.fromOffset(8, 158)
-	announceStatus.BackgroundColor3 = THEME.PANEL2
-	announceStatus.BorderSizePixel = 0
-	announceStatus.Text = " Siap uji coba kirim ke server..."
-	announceStatus.TextColor3 = THEME.ACCENT
-	announceStatus.Font = Enum.Font.Gotham
-	announceStatus.TextSize = 9
-	announceStatus.TextXAlignment = Enum.TextXAlignment.Left
-	announceStatus.TextWrapped = true
-	announceStatus.Parent = announcePage
-	addCorner(announceStatus, 6)
-
-	-- ==================== [PAGE 3: LOG RESPON SERVER] ====================
-	local logPage = Instance.new("Frame")
-	logPage.Name = "LogPage"
-	logPage.Size = UDim2.fromScale(1, 1)
-	logPage.BackgroundTransparency = 1
-	logPage.Visible = false
-	logPage.Parent = pageHolder
-
-	local logSummary = Instance.new("TextLabel")
-	logSummary.Size = UDim2.new(1, -74, 0, 22)
-	logSummary.Position = UDim2.fromOffset(8, 2)
-	logSummary.BackgroundTransparency = 1
-	logSummary.Text = "Respon Server: 0 / 0"
-	logSummary.TextColor3 = THEME.ACCENT
-	logSummary.Font = Enum.Font.GothamBold
-	logSummary.TextSize = 9
-	logSummary.TextXAlignment = Enum.TextXAlignment.Left
-	logSummary.Parent = logPage
-
-	local clearLogBtn = Instance.new("TextButton")
-	clearLogBtn.Size = UDim2.new(0, 54, 0, 22)
-	clearLogBtn.Position = UDim2.new(1, -62, 0, 2)
-	clearLogBtn.BackgroundColor3 = THEME.BUTTON
-	clearLogBtn.BorderSizePixel = 0
-	clearLogBtn.Text = "Clear"
-	clearLogBtn.TextColor3 = THEME.AMBER
-	clearLogBtn.Font = Enum.Font.GothamBold
-	clearLogBtn.TextSize = 9
-	clearLogBtn.AutoButtonColor = false
-	clearLogBtn.Parent = logPage
-	addCorner(clearLogBtn, 6)
-	addStroke(clearLogBtn, THEME.STROKE, 1, 0.5)
-	bindHoverSize(clearLogBtn, 1.05, 0.94)
-
-	local logScroll = Instance.new("ScrollingFrame")
-	logScroll.Name = "LogScroll"
-	logScroll.Size = UDim2.new(1, -16, 1, -36)
-	logScroll.Position = UDim2.fromOffset(8, 28)
-	logScroll.BackgroundColor3 = THEME.PANEL
-	logScroll.BorderSizePixel = 0
-	logScroll.ScrollBarThickness = 3
-	logScroll.ScrollBarImageColor3 = THEME.STROKE
-	logScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	logScroll.CanvasSize = UDim2.new()
-	logScroll.Parent = logPage
-	addCorner(logScroll, 8)
-	addStroke(logScroll, THEME.STROKE, 1, 0.6)
-
-	local logPad = Instance.new("UIPadding")
-	logPad.PaddingTop = UDim.new(0, 4)
-	logPad.PaddingBottom = UDim.new(0, 4)
-	logPad.PaddingLeft = UDim.new(0, 4)
-	logPad.PaddingRight = UDim.new(0, 4)
-	logPad.Parent = logScroll
-
-	local logLayout = Instance.new("UIListLayout")
-	logLayout.Padding = UDim.new(0, 4)
-	logLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	logLayout.Parent = logScroll
-
-	-- ==================== [TAB SWITCHING] ====================
-	local function switchTab(tabName)
-		testerPage.Visible = (tabName == "TESTER")
-		announcePage.Visible = (tabName == "ANNOUNCE")
-		logPage.Visible = (tabName == "LOG")
-
-		testerTabBtn.BackgroundColor3 = (tabName == "TESTER") and THEME.BUTTON_ACTIVE or THEME.PANEL2
-		testerTabBtn.TextColor3 = (tabName == "TESTER") and THEME.TEXT or THEME.MUTED
-		testerTabStroke.Transparency = (tabName == "TESTER") and 0.35 or 0.7
-
-		announceTabBtn.BackgroundColor3 = (tabName == "ANNOUNCE") and THEME.BUTTON_ACTIVE or THEME.PANEL2
-		announceTabBtn.TextColor3 = (tabName == "ANNOUNCE") and THEME.TEXT or THEME.MUTED
-		announceTabStroke.Transparency = (tabName == "ANNOUNCE") and 0.35 or 0.7
-
-		logTabBtn.BackgroundColor3 = (tabName == "LOG") and THEME.BUTTON_ACTIVE or THEME.PANEL2
-		logTabBtn.TextColor3 = (tabName == "LOG") and THEME.TEXT or THEME.MUTED
-		logTabStroke.Transparency = (tabName == "LOG") and 0.35 or 0.7
-
-		if tabName == "TESTER" then
-			sectionTitle.Text = "SECURITY TESTER"
-		elseif tabName == "ANNOUNCE" then
-			sectionTitle.Text = "ANNOUNCE / SERVER TEST"
-		else
-			sectionTitle.Text = "SERVER RESPONSE LOG"
-		end
-	end
-
-	testerTabBtn.MouseButton1Click:Connect(function() switchTab("TESTER") end)
-	announceTabBtn.MouseButton1Click:Connect(function() switchTab("ANNOUNCE") end)
-	logTabBtn.MouseButton1Click:Connect(function() switchTab("LOG") end)
-
-	-- ==================== [RESIZE HANDLE (POJOK KANAN BAWAH)] ====================
-	local resizeHandle = Instance.new("TextButton")
-	resizeHandle.Name = "ResizeHandle"
-	resizeHandle.Size = UDim2.fromOffset(18, 18)
-	resizeHandle.Position = UDim2.new(1, -18, 1, -18)
-	resizeHandle.BackgroundTransparency = 1
-	resizeHandle.Text = "◢"
-	resizeHandle.TextColor3 = THEME.TEXT
-	resizeHandle.Font = Enum.Font.GothamBold
-	resizeHandle.TextSize = 12
-	resizeHandle.AutoButtonColor = false
-	resizeHandle.ZIndex = 10
-	resizeHandle.Parent = main
-	bindHoverSize(resizeHandle, 1.15, 0.9)
-
-	-- ==================== [LIVE SERVER RESPONSE LISTENER & LOG] ====================
-	local selectedRemote = nil
-
-	local function getRemotePath(remote)
-		local path = remote.Name
-		pcall(function()
-			path = remote:GetFullName()
-		end)
-		return path
-	end
-
-	local function setSelectedTarget(remote)
-		selectedRemote = remote
-		remoteBox.Text = remote.Name
-		targetInfo.Text = " Target: " .. getRemotePath(remote)
-		status.Text = "SELECTED: " .. remote.Name
-		status.TextColor3 = THEME.GREEN
-	end
-
-	local function ensureStat(remote)
-		local path = getRemotePath(remote)
-		local entry = remoteStats[path]
-		if not entry then
-			entry = {
-				remote = remote,
-				name = remote.Name,
-				path = path,
-				sent = 0,
-				respCount = 0,
-				lastResp = 0,
-				lastRespPreview = "",
-				isLooping = false,
-				lastTest = "-",
-			}
-			remoteStats[path] = entry
-		end
-		return entry
-	end
-
-	local function stopLiveListeners()
-		for _, conn in ipairs(liveRemoteConns) do
-			if conn and conn.Connected then
-				pcall(function()
-					conn:Disconnect()
-				end)
-			end
-		end
-		table.clear(liveRemoteConns)
-	end
-
-	local function attachLiveListeners(list)
-		stopLiveListeners()
-		for _, remote in ipairs(list) do
-			if remote:IsA("RemoteEvent") then
-				local conn = remote.OnClientEvent:Connect(function(...)
-					local now = os.clock()
-					local entry = ensureStat(remote)
-					entry.respCount += 1
-					entry.lastRespPreview = formatArgs(...)
-					if entry.lastResp > 0 and (now - entry.lastResp) <= 2 then
-						entry.isLooping = true
-					end
-					entry.lastResp = now
-					logDirty = true
-				end)
-				table.insert(liveRemoteConns, conn)
-			end
-		end
-	end
-
-	local function renderLogList()
-		for _, child in ipairs(logScroll:GetChildren()) do
-			if child:IsA("GuiObject") then
-				child:Destroy()
-			end
-		end
-
-		local sorted = {}
-		local respondedCount = 0
-		for _, data in pairs(remoteStats) do
-			table.insert(sorted, data)
-			if data.respCount > 0 then
-				respondedCount += 1
-			end
-		end
-
-		table.sort(sorted, function(a, b)
-			if a.respCount ~= b.respCount then
-				return a.respCount > b.respCount
-			end
-			if a.isLooping ~= b.isLooping then
-				return a.isLooping == true
-			end
-			if a.sent ~= b.sent then
-				return a.sent > b.sent
-			end
-			return a.name:lower() < b.name:lower()
-		end)
-
-		logTabBtn.Text = "Log (" .. tostring(respondedCount) .. ")"
-		logSummary.Text = "Respon: " .. tostring(respondedCount) .. " / " .. tostring(#sorted)
-		logSummary.TextColor3 = respondedCount > 0 and THEME.GREEN or THEME.ACCENT
-
-		if #sorted == 0 then
-			local emptyLbl = Instance.new("TextLabel")
-			emptyLbl.Size = UDim2.new(1, -4, 0, 28)
-			emptyLbl.BackgroundTransparency = 1
-			emptyLbl.Text = "Belum ada log. Klik Fire All atau tes remote."
-			emptyLbl.TextColor3 = THEME.MUTED
-			emptyLbl.Font = Enum.Font.Gotham
-			emptyLbl.TextSize = 9
-			emptyLbl.TextWrapped = true
-			emptyLbl.Parent = logScroll
-			return
-		end
-
-		for i, data in ipairs(sorted) do
-			local row = Instance.new("TextButton")
-			row.Name = "LogRow_" .. tostring(i)
-			row.Size = UDim2.new(1, -4, 0, 44)
-			row.BackgroundColor3 = THEME.PANEL2
-			row.BorderSizePixel = 0
-			row.Text = ""
-			row.AutoButtonColor = false
-			row.LayoutOrder = i
-			row.Parent = logScroll
-			addCorner(row, 6)
-			bindHoverSize(row, 1.01, 0.985)
-
-			if data.respCount > 0 then
-				addStroke(row, THEME.GREEN, 1, 0.55)
-			end
-
-			local nameLbl = Instance.new("TextLabel")
-			nameLbl.Size = UDim2.new(1, -66, 0, 14)
-			nameLbl.Position = UDim2.fromOffset(7, 3)
-			nameLbl.BackgroundTransparency = 1
-			nameLbl.Text = data.name
-			nameLbl.TextColor3 = data.respCount > 0 and THEME.GREEN or THEME.TEXT
-			nameLbl.Font = Enum.Font.GothamBold
-			nameLbl.TextSize = 9
-			nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-			nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-			nameLbl.Parent = row
-
-			local pathLbl = Instance.new("TextLabel")
-			pathLbl.Size = UDim2.new(1, -66, 0, 11)
-			pathLbl.Position = UDim2.fromOffset(7, 17)
-			pathLbl.BackgroundTransparency = 1
-			pathLbl.Text = data.path
-			pathLbl.TextColor3 = THEME.MUTED
-			pathLbl.Font = Enum.Font.Code
-			pathLbl.TextSize = 8
-			pathLbl.TextXAlignment = Enum.TextXAlignment.Left
-			pathLbl.TextTruncate = Enum.TextTruncate.AtEnd
-			pathLbl.Parent = row
-
-			local tagText, tagColor
-			if data.isLooping then
-				tagText = "LOOP! • " .. (data.lastRespPreview ~= "" and data.lastRespPreview or "RESPON")
-				tagColor = THEME.GREEN
-			elseif data.respCount > 0 then
-				tagText = "RESPON • " .. (data.lastRespPreview ~= "" and data.lastRespPreview or "OK")
-				tagColor = THEME.GREEN
-			else
-				tagText = "NO RESP • Sent " .. tostring(data.sent) .. "x"
-				tagColor = THEME.MUTED
-			end
-
-			local subLbl = Instance.new("TextLabel")
-			subLbl.Size = UDim2.new(1, -66, 0, 11)
-			subLbl.Position = UDim2.fromOffset(7, 29)
-			subLbl.BackgroundTransparency = 1
-			subLbl.Text = tagText
-			subLbl.TextColor3 = tagColor
-			subLbl.Font = Enum.Font.GothamMedium
-			subLbl.TextSize = 8
-			subLbl.TextXAlignment = Enum.TextXAlignment.Left
-			subLbl.TextTruncate = Enum.TextTruncate.AtEnd
-			subLbl.Parent = row
-
-			local badge = Instance.new("TextLabel")
-			badge.AnchorPoint = Vector2.new(1, 0.5)
-			badge.Position = UDim2.new(1, -5, 0.5, 0)
-			badge.Size = UDim2.fromOffset(54, 20)
-			badge.BackgroundColor3 = THEME.OBSIDIAN_BG
-			badge.BorderSizePixel = 0
-			badge.Text = data.respCount > 0 and (tostring(data.respCount) .. "x") or "0x"
-			badge.TextColor3 = data.respCount > 0 and THEME.GREEN or THEME.MUTED
-			badge.Font = Enum.Font.GothamBold
-			badge.TextSize = 9
-			badge.Parent = row
-			addCorner(badge, 5)
-
-			row.MouseButton1Click:Connect(function()
-				if data.remote and data.remote.Parent then
-					setSelectedTarget(data.remote)
-				end
-				if setclipboard then
-					pcall(setclipboard, data.path)
-				end
-				logSummary.Text = "Copied: " .. data.name
-				logSummary.TextColor3 = THEME.CYAN
-			end)
-		end
-	end
-
-	clearLogBtn.MouseButton1Click:Connect(function()
-		table.clear(remoteStats)
-		logDirty = false
-		renderLogList()
-	end)
-
-	-- ==================== [SCAN & FIRE LOGIC] ====================
-	local function scanRemotes()
-		for _, child in ipairs(remoteList:GetChildren()) do
-			if child:IsA("GuiObject") then
-				child:Destroy()
-			end
-		end
-
-		table.clear(scannedRemotes)
-		for _, root in ipairs({ ReplicatedStorage, Workspace }) do
-			for _, obj in ipairs(root:GetDescendants()) do
-				if obj:IsA("RemoteEvent") then
-					table.insert(scannedRemotes, obj)
-				end
-			end
-		end
-
-		table.sort(scannedRemotes, function(a, b)
-			return a.Name:lower() < b.Name:lower()
-		end)
-
-		attachLiveListeners(scannedRemotes)
-
-		for _, rem in ipairs(scannedRemotes) do
-			local isBlocked = isBlacklistedRemote(rem)
-			local isAnn = isAnnounceRemote(rem)
-			local btn = Instance.new("TextButton")
-			btn.Size = UDim2.new(1, -4, 0, 24)
-			btn.BackgroundColor3 = THEME.PANEL2
-			btn.BorderSizePixel = 0
-			btn.Text = isBlocked and (" [SKIP] " .. rem.Name) or (isAnn and (" [MSG] " .. rem.Name) or (" " .. rem.Name))
-			btn.TextColor3 = isBlocked and THEME.AMBER or (isAnn and THEME.CYAN or THEME.TEXT)
-			btn.Font = Enum.Font.Gotham
-			btn.TextSize = 9
-			btn.TextXAlignment = Enum.TextXAlignment.Left
-			btn.TextTruncate = Enum.TextTruncate.AtEnd
-			btn.AutoButtonColor = false
-			btn.Parent = remoteList
-			addCorner(btn, 5)
-			bindHoverSize(btn, 1.015, 0.98)
-
-			btn.MouseButton1Click:Connect(function()
-				setSelectedTarget(rem)
-			end)
-		end
-
-		status.Text = "FOUND " .. tostring(#scannedRemotes) .. " REMOTEEVENT(S)"
-		status.TextColor3 = #scannedRemotes > 0 and THEME.ACCENT or THEME.AMBER
-	end
-
-	local function findRemote(name)
-		if selectedRemote and selectedRemote.Parent and selectedRemote.Name == name then
-			return selectedRemote
-		end
-		for _, root in ipairs({ ReplicatedStorage, Workspace }) do
-			for _, object in ipairs(root:GetDescendants()) do
-				if object:IsA("RemoteEvent") and object.Name == name then
-					return object
-				end
-			end
-		end
-		return nil
-	end
-
-	local function fireSingleRemote(remote, testName, ...)
-		local entry = ensureStat(remote)
-		entry.sent += 1
-		entry.lastTest = testName
-		local packArgs = table.pack(...)
-		local ok, err = pcall(function()
-			remote:FireServer(table.unpack(packArgs, 1, packArgs.n))
-		end)
-		logDirty = true
-		return ok, err
-	end
-
-	local function testRemote(testName, value)
-		local name = remoteBox.Text
-		if name == "" then
-			status.Text = "ENTER / SELECT REMOTE"
-			status.TextColor3 = THEME.AMBER
-			return
-		end
-
-		local remote = findRemote(name)
-		if not remote then
-			status.Text = "REMOTE NOT FOUND"
-			status.TextColor3 = THEME.RED
-			return
-		end
-
-		local ok = fireSingleRemote(remote, testName, value)
-		if ok then
-			status.Text = "TEST SENT: " .. remote.Name
-			status.TextColor3 = THEME.GREEN
-		else
-			status.Text = "ERROR: " .. remote.Name
-			status.TextColor3 = THEME.RED
-		end
-	end
-
-	local function createActionButton(parent, text, size, position, textColor, callback)
-		local button = Instance.new("TextButton")
-		button.Size = size
-		button.Position = position
-		button.BackgroundColor3 = THEME.BUTTON
-		button.BorderSizePixel = 0
-		button.Text = text
-		button.TextColor3 = textColor or THEME.TEXT
-		button.Font = Enum.Font.GothamBold
-		button.TextSize = 9
-		button.AutoButtonColor = false
-		button.Parent = parent
-		addCorner(button, 7)
-		addStroke(button, THEME.STROKE, 1, 0.5)
-		bindHoverSize(button, 1.04, 0.94)
-
-		button.MouseButton1Click:Connect(callback)
-		return button
-	end
-
-	-- Tombol Tab TESTER
-	createActionButton(testerPage, "EMPTY", UDim2.new(0.33, -8, 0, 28), UDim2.new(0, 8, 1, -36), THEME.TEXT, function()
-		testRemote("EMPTY", nil)
-	end)
-
-	createActionButton(testerPage, "WRONG", UDim2.new(0.33, -8, 0, 28), UDim2.new(0.335, 2, 1, -36), THEME.TEXT, function()
-		testRemote("WRONG TYPE", "SECURITY_TEST")
-	end)
-
-	local fireAllBtn
-	fireAllBtn = createActionButton(testerPage, "FIRE ALL", UDim2.new(0.33, -8, 0, 28), UDim2.new(0.67, -2, 1, -36), THEME.GREEN, function()
-		if isFiringAll then
-			isFiringAll = false
-			fireAllBtn.Text = "FIRE ALL"
-			fireAllBtn.TextColor3 = THEME.GREEN
-			status.Text = "FIRE ALL DIHENTIKAN"
-			status.TextColor3 = THEME.AMBER
-			return
-		end
-
-		if #scannedRemotes == 0 then
-			scanRemotes()
-		end
-		if #scannedRemotes == 0 then
-			status.Text = "TIDAK ADA REMOTE"
-			status.TextColor3 = THEME.RED
-			return
-		end
-
-		isFiringAll = true
-		fireAllBtn.Text = "STOP"
-		fireAllBtn.TextColor3 = THEME.RED
-
-		task.spawn(function()
-			local sentCount = 0
-			local skippedCount = 0
-
-			for _, rem in ipairs(scannedRemotes) do
-				if not isFiringAll or not gui.Parent then
-					break
-				end
-				if rem and rem.Parent then
-					if isBlacklistedRemote(rem) then
-						skippedCount += 1
-					else
-						fireSingleRemote(rem, "FIRE_ALL", "SECURITY_TEST")
-						sentCount += 1
-						status.Text = "FIRING (" .. tostring(sentCount) .. "): " .. rem.Name
-						status.TextColor3 = THEME.GREEN
-						task.wait(0.03)
-					end
-				end
-			end
-
-			isFiringAll = false
-			pcall(function()
-				GuiService:ClearError()
-			end)
-			if fireAllBtn and fireAllBtn.Parent then
-				fireAllBtn.Text = "FIRE ALL"
-				fireAllBtn.TextColor3 = THEME.GREEN
-			end
-			if status and status.Parent then
-				status.Text = "SELESAI: " .. tostring(sentCount) .. " fired (" .. tostring(skippedCount) .. " skip)"
-				status.TextColor3 = THEME.ACCENT
-			end
-		end)
-	end)
-
-	-- Tombol Tab ANNOUNCE
-	createActionButton(announcePage, "SEND TARGET", UDim2.new(0.5, -11, 0, 28), UDim2.new(0, 8, 1, -36), THEME.GREEN, function()
-		local msg = announceBox.Text
-		if msg == "" then
-			announceStatus.Text = " Isi pesan announcement dulu!"
-			announceStatus.TextColor3 = THEME.AMBER
-			return
-		end
-
-		local target = selectedRemote or findRemote(remoteBox.Text)
-		if not target or not target.Parent then
-			announceStatus.Text = " Pilih remote dulu di Tab Tester / Log!"
-			announceStatus.TextColor3 = THEME.RED
-			return
-		end
-
-		local extra = parseExtraArgs(extraArgsBox.Text)
-		local payload = { msg }
-		for _, v in ipairs(extra) do
-			table.insert(payload, v)
-		end
-
-		local ok = fireSingleRemote(target, "ANNOUNCE", table.unpack(payload))
-		if ok then
-			announceStatus.Text = " Terkirim via " .. target.Name .. "! Cek Tab Log."
-			announceStatus.TextColor3 = THEME.GREEN
-		else
-			announceStatus.Text = " Gagal kirim ke " .. target.Name
-			announceStatus.TextColor3 = THEME.RED
-		end
-	end)
-
-	createActionButton(announcePage, "AUTO ANNOUNCE", UDim2.new(0.5, -11, 0, 28), UDim2.new(0.5, 3, 1, -36), THEME.CYAN, function()
-		local msg = announceBox.Text
-		if msg == "" then
-			announceStatus.Text = " Isi pesan announcement dulu!"
-			announceStatus.TextColor3 = THEME.AMBER
-			return
-		end
-
-		if #scannedRemotes == 0 then
-			scanRemotes()
-		end
-
-		local extra = parseExtraArgs(extraArgsBox.Text)
-		local payload = { msg }
-		for _, v in ipairs(extra) do
-			table.insert(payload, v)
-		end
-
-		local count = 0
-		for _, rem in ipairs(scannedRemotes) do
-			if rem and rem.Parent and not isBlacklistedRemote(rem) and isAnnounceRemote(rem) then
-				fireSingleRemote(rem, "AUTO_ANNOUNCE", table.unpack(payload))
-				count += 1
-			end
-		end
-
-		if count > 0 then
-			announceStatus.Text = " Terkirim ke " .. tostring(count) .. " remote [MSG]! Cek Tab Log."
-			announceStatus.TextColor3 = THEME.GREEN
-		else
-			announceStatus.Text = " Tidak ada remote announce/notify/alert."
-			announceStatus.TextColor3 = THEME.AMBER
-		end
-	end)
-
-	scanBtn.MouseButton1Click:Connect(scanRemotes)
-	scanRemotes()
-	renderLogList()
-
-	task.spawn(function()
-		while gui and gui.Parent do
-			if logDirty then
-				logDirty = false
-				renderLogList()
-			end
-			task.wait(0.35)
-		end
-	end)
-
-	-- ==================== [ANIMASI ZOOM IN / ZOOM OUT + MINIMIZE] ====================
-	local isMinimized = false
-	local isClosing = false
-	local savedSize = DEFAULT_SIZE
-
-	TweenService:Create(
-		mainScale,
-		TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-		{ Scale = 1 }
-	):Play()
-
-	minimizeBtn.MouseButton1Click:Connect(function()
-		if isClosing then return end
-		isMinimized = not isMinimized
-
-		if isMinimized then
-			savedSize = main.Size
-			contentArea.Visible = false
-			sidebar.Visible = false
-			resizeHandle.Visible = false
-			header.Position = UDim2.fromOffset(0, 0)
-			header.Size = UDim2.new(1, 0, 0, HEADER_HEIGHT)
-			dragLabel.Text = "ALDY SEC • DRAG"
-			minimizeBtn.Text = "+"
-			TweenService:Create(
-				main,
-				TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-				{ Size = UDim2.new(savedSize.X.Scale, savedSize.X.Offset, 0, HEADER_HEIGHT) }
-			):Play()
-		else
-			minimizeBtn.Text = "-"
-			dragLabel.Text = "DRAG"
-			header.Position = UDim2.fromOffset(SIDEBAR_WIDTH, 0)
-			header.Size = UDim2.new(1, -SIDEBAR_WIDTH, 0, HEADER_HEIGHT)
-			TweenService:Create(
-				main,
-				TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-				{ Size = savedSize }
-			):Play()
-			task.delay(0.08, function()
-				if not isMinimized and gui.Parent then
-					sidebar.Visible = true
-					contentArea.Visible = true
-					resizeHandle.Visible = true
-				end
-			end)
-		end
-	end)
-
-	closeBtn.MouseButton1Click:Connect(function()
-		if isClosing then return end
-		isClosing = true
-		isFiringAll = false
-		local outTween = TweenService:Create(
-			mainScale,
-			TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.In),
-			{ Scale = 0.01 }
-		)
-		outTween:Play()
-		outTween.Completed:Connect(function()
-			if gui and gui.Parent then
-				gui:Destroy()
-			end
-		end)
-	end)
-
-	-- ==================== [DRAG HEADER & RESIZE MENU] ====================
-	local dragging = false
-	local dragStart = Vector2.zero
-	local startPos = UDim2.new()
-
-	local resizing = false
-	local resizeStart = Vector2.zero
-	local startSize = Vector2.zero
-
-	header.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = main.Position
-		end
-	end)
-
-	resizeHandle.InputBegan:Connect(function(input)
-		if isMinimized then return end
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			resizing = true
-			resizeStart = input.Position
-			startSize = Vector2.new(main.AbsoluteSize.X, main.AbsoluteSize.Y)
-		end
-	end)
-
-	trackConn(UserInputService.InputChanged:Connect(function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseMovement
-			and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
-
-		if dragging then
-			local delta = input.Position - dragStart
-			main.Position = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
-			)
-		elseif resizing then
-			local delta = input.Position - resizeStart
-			local newX = math.clamp(startSize.X + delta.X, MIN_SIZE.X, MAX_SIZE.X)
-			local newY = math.clamp(startSize.Y + delta.Y, MIN_SIZE.Y, MAX_SIZE.Y)
-			main.Size = UDim2.fromOffset(newX, newY)
-			savedSize = main.Size
-		end
-	end))
-
-	trackConn(UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-			resizing = false
-		end
-	end))
-
-	-- ==================== [OBSIDIAN SHIMMER LOOP & CLEANUP] ====================
-	trackConn(RunService.RenderStepped:Connect(function(dt)
-		for _, entry in ipairs(shimmerEntries) do
-			if entry.grad and entry.grad.Parent then
-				entry.phase = (entry.phase + dt * entry.speed) % (math.pi * 2)
-				entry.grad.Offset = Vector2.new(math.sin(entry.phase) * 0.45, 0)
-			end
-		end
-	end))
-
-	gui.Destroying:Connect(function()
-		isFiringAll = false
-		stopLiveListeners()
-		pcall(function()
-			GuiService:ClearError()
-		end)
-		for _, conn in ipairs(activeConnections) do
-			if conn and conn.Connected then
-				pcall(function()
-					conn:Disconnect()
-				end)
-			end
-		end
-		table.clear(activeConnections)
-		table.clear(shimmerEntries)
-	end)
-end
 -- ==========================================================================
 
 --[[ ALDYBEEE DEX | Adapted from BOXLEGENDARY/Dex v5.0.2 ]]
 
 
+-- ==================== [ALDY SECTOR X - ALDYBEEE DEX / EXPLORER / PROPERTIES / NOTEPAD SOURCE EDITOR] ====================
 local function launchAldybeeeDex()
+	local DEX_BUILD_TAG = "ALDYBEEE_MAXIMAL_DEX_INPUT_RESTORED_V14_20261224_01"
+
+	-- DEX and Sector X share the CoreGui SurfaceRoot registry. Keep ownership
+	-- explicit so DEX startup/shutdown never deletes the Sector X main surface.
+	local DEX_ROOT_LOGICAL_NAMES = {
+		Window = true,
+		Context = true,
+		BrickColor = true,
+		MainMenu = true,
+		Intro = true,
+	}
+	local function isDexLogicalRootName(name)
+		name = tostring(name or "")
+		return DEX_ROOT_LOGICAL_NAMES[name] == true or string.sub(name, 1, 4) == "Dex_"
+	end
+	local function isDexSurfaceLayer(layer)
+		if not layer or not layer:IsA("SurfaceGui") then return false end
+		if layer:GetAttribute("SX_SurfaceRootLayer") ~= true then return false end
+		if layer:GetAttribute("SX_DexOwnedRoot") == true then return true end
+		local logicalName = layer:GetAttribute("SX_LogicalGuiName")
+		if not logicalName then
+			local rootFrame = layer:FindFirstChildWhichIsA("Frame")
+			logicalName = rootFrame and rootFrame:GetAttribute("SX_LogicalGuiName")
+		end
+		return isDexLogicalRootName(logicalName)
+	end
+	local function isDexRootRecord(record, dexGuiSet)
+		if not record then return false end
+		local frame = record.frame
+		if frame and ((dexGuiSet and dexGuiSet[frame]) or frame:GetAttribute("SX_DexOwnedRoot") == true) then
+			return true
+		end
+		local logicalName = record.logicalName
+		if not logicalName and frame then logicalName = frame:GetAttribute("SX_LogicalGuiName") end
+		return isDexLogicalRootName(logicalName)
+	end
+
+	local DEX_EXPLORER_WHEEL_ACTION = "ALDYBEEE_DEX_ExplorerWheelCameraSink"
+	local dexExplorerWheelBound = false
+	local function bindDexExplorerWheelGuard(explorer, notepad)
+		local contextActions
+		local serviceOk = pcall(function()
+			contextActions = game:GetService("ContextActionService")
+		end)
+		if not serviceOk or not contextActions then return false end
+		pcall(function() contextActions:UnbindAction(DEX_EXPLORER_WHEEL_ACTION) end)
+
+		local function pointerInside(guiObject, mousePosition)
+			if not guiObject or not guiObject:IsA("GuiObject") or not guiObject.Parent then return false end
+			if not guiObject.Visible then return false end
+			local size = guiObject.AbsoluteSize
+			if size.X <= 0 or size.Y <= 0 then return false end
+			local position = guiObject.AbsolutePosition
+			return mousePosition.X >= position.X
+				and mousePosition.Y >= position.Y
+				and mousePosition.X <= position.X + size.X
+				and mousePosition.Y <= position.Y + size.Y
+		end
+
+		local function pointerInsideWindow(window, mousePosition, includeWindowFrame)
+			if not window then return false end
+			local visible = false
+			pcall(function()
+				if type(window.IsContentVisible) == "function" then
+					visible = window:IsContentVisible()
+				else
+					visible = window:IsVisible()
+				end
+			end)
+			if not visible then return false end
+			local elements = window.GuiElems or {}
+			if pointerInside(elements.Content, mousePosition) then return true end
+			if includeWindowFrame and pointerInside(elements.Main, mousePosition) then return true end
+			return false
+		end
+
+		local function wheelAction(_, _inputState, inputObject)
+			if not inputObject or inputObject.UserInputType ~= Enum.UserInputType.MouseWheel then
+				return Enum.ContextActionResult.Pass
+			end
+			local okMouse, mousePosition = pcall(function()
+				return sxGetSurfacePointerPosition()
+			end)
+			if not okMouse or not mousePosition then return Enum.ContextActionResult.Pass end
+
+			-- Sink the wheel over Explorer's content and over the complete Notepad
+			-- window. The DEX widgets still receive their own GUI wheel events; only
+			-- the default 3D camera zoom action is prevented in these regions.
+			if pointerInsideWindow(explorer and explorer.Window, mousePosition, false) then
+				return Enum.ContextActionResult.Sink
+			end
+			if pointerInsideWindow(notepad and notepad.Window, mousePosition, true) then
+				return Enum.ContextActionResult.Sink
+			end
+			return Enum.ContextActionResult.Pass
+		end
+
+		local bound = pcall(function()
+			contextActions:BindActionAtPriority(
+				DEX_EXPLORER_WHEEL_ACTION,
+				wheelAction,
+				false,
+				Enum.ContextActionPriority.High.Value + 100,
+				Enum.UserInputType.MouseWheel
+			)
+		end)
+		dexExplorerWheelBound = bound
+		return bound
+	end
+	local function unbindDexExplorerWheelGuard()
+		local ok, contextActions = pcall(function()
+			return game:GetService("ContextActionService")
+		end)
+		if ok and contextActions then
+			pcall(function() contextActions:UnbindAction(DEX_EXPLORER_WHEEL_ACTION) end)
+		end
+		dexExplorerWheelBound = false
+	end
+
 	if _G.ALDYBEEE_DEX_LOADING then return end
 	if _G.ALDYBEEE_DEX_LOADED then
-		-- Kalau sudah pernah dibuka, langsung tampilkan ulang side panel-nya
-		if type(_G.ALDYBEEE_DEX_TOGGLE) == "function" then
-			pcall(_G.ALDYBEEE_DEX_TOGGLE)
+		if _G.ALDYBEEE_DEX_BUILD_TAG == DEX_BUILD_TAG then
+			-- Same build: keep the existing Explorer session and toggle its side panel.
+			if type(_G.ALDYBEEE_DEX_TOGGLE) == "function" then
+				pcall(_G.ALDYBEEE_DEX_TOGGLE)
+			end
+			return
 		end
-		return
+		-- A different/older DEX build is still alive. Dispose it before mounting this one.
+		if type(_G.ALDYBEEE_DEX_UNINIT) == "function" then
+			pcall(_G.ALDYBEEE_DEX_UNINIT)
+		end
+		if type(_G.ALDYBEEE_DEX_GUI) == "table" then
+			for _, oldGui in pairs(_G.ALDYBEEE_DEX_GUI) do
+				if oldGui and oldGui.Parent then pcall(function() oldGui:Destroy() end) end
+			end
+		end
+		_G.ALDYBEEE_DEX_GUI = nil
+		_G.ALDYBEEE_DEX_LOADED = nil
+		_G.ALDYBEEE_DEX_LOADING = nil
+		_G.ALDYBEEE_DEX_TOGGLE = nil
+		_G.ALDYBEEE_DEX_UNINIT = nil
+		_G.ALDYBEEE_DEX_BUILD_TAG = nil
 	end
+
+	local coreForDexCleanup = getCoreGuiContainer()
+	if coreForDexCleanup then
+		local okChildren, oldChildren = pcall(function() return coreForDexCleanup:GetChildren() end)
+		if okChildren then
+			for _, oldLayer in ipairs(oldChildren) do
+				-- Preserve Sector X roots (for example ALDYBEEE_SECTOR_X_V27).
+				-- Only remove surfaces known to belong to the DEX application.
+				if isDexSurfaceLayer(oldLayer) then
+					pcall(function() oldLayer:Destroy() end)
+				end
+			end
+		end
+	end
+
 	_G.ALDYBEEE_DEX_LOADING = true
 	_G.ALDYBEEE_DEX_GUI = {}
 
@@ -1858,7 +2513,7 @@ local function launchAldybeeeDex()
 
 			-- Common Locals
 			local Main,Lib,Apps,Settings -- Main Containers
-			local Explorer, Properties, ScriptViewer, ModelViewer, Notebook -- Major Apps
+			local Explorer, Properties, ScriptViewer, ModelViewer, Notebook, Notepad -- Major Apps
 			local API,RMD,env,service,plr,create,createSimple -- Main Locals
 
 			local function initDeps(data)
@@ -1879,9 +2534,10 @@ local function launchAldybeeeDex()
 			local function initAfterMain()
 				Explorer = Apps.Explorer
 				Properties = Apps.Properties
-				ScriptViewer = Apps.ScriptViewer
+				ScriptViewer = Apps.ScriptViewer -- compatibility bridge; no ScriptViewer window is created
 				ModelViewer = Apps.ModelViewer
 				Notebook = Apps.Notebook
+				Notepad = Apps.Notepad
 			end
 
 			local function main()
@@ -2127,6 +2783,33 @@ local function launchAldybeeeDex()
 				Explorer.FreeWidth = 32
 				Explorer.GuiElems = {}
 
+				-- Resolve the Explorer scrollbar corner defensively. In some CoreGui
+				-- SurfaceRoot rebuilds the Content frame while the old child is detached;
+				-- direct Content.ScrollCorner indexing then throws a red runtime error.
+				local function setExplorerScrollCornerVisible(visible)
+					local window = Explorer.Window
+					local content = window and window.GuiElems and window.GuiElems.Content
+					if not content or not content.Parent then return end
+					local corner = Explorer.GuiElems.ScrollCorner
+					if not corner or not corner.Parent or corner.Parent ~= content then
+						corner = content:FindFirstChild("ScrollCorner")
+					end
+					if not corner then
+						corner = Instance.new("Frame")
+						corner.Name = "ScrollCorner"
+						corner.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+						corner.BorderSizePixel = 0
+						corner.Position = UDim2.new(1, -16, 1, -16)
+						corner.Size = UDim2.fromOffset(16, 16)
+						corner.Active = false
+						corner.Selectable = false
+						corner.ZIndex = math.max(content.ZIndex or 1, 1) + 2
+						corner.Parent = content
+					end
+					Explorer.GuiElems.ScrollCorner = corner
+					corner.Visible = visible == true
+				end
+
 				Explorer.InitRenameBox = function()
 					renameBox = create({{1,"TextBox",{BackgroundColor3=Color3.new(0.17647059261799,0.17647059261799,0.17647059261799),BorderColor3=Color3.new(0.062745101749897,0.51764708757401,1),BorderMode=2,ClearTextOnFocus=false,Font=3,Name="RenameBox",PlaceholderColor3=Color3.new(0.69803923368454,0.69803923368454,0.69803923368454),Position=UDim2.new(0,26,0,2),Size=UDim2.new(0,200,0,16),Text="",TextColor3=Color3.new(1,1,1),TextSize=14,TextXAlignment=0,Visible=false,ZIndex=2}}})
 
@@ -2184,11 +2867,11 @@ local function launchAldybeeeDex()
 						if scrollV.Gui.Visible and scrollH.Gui.Visible then
 							scrollV.Gui.Size = UDim2.new(0,16,1,-39)
 							scrollH.Gui.Size = UDim2.new(1,-16,0,16)
-							Explorer.Window.GuiElems.Content.ScrollCorner.Visible = true
+							setExplorerScrollCornerVisible(true)
 						else
 							scrollV.Gui.Size = UDim2.new(0,16,1,-23)
 							scrollH.Gui.Size = UDim2.new(1,0,0,16)
-							Explorer.Window.GuiElems.Content.ScrollCorner.Visible = false
+							setExplorerScrollCornerVisible(false)
 						end
 
 						Explorer.Index = scrollV.Index
@@ -2314,8 +2997,8 @@ local function launchAldybeeeDex()
 						end
 					end
 
-					local newGui = Instance.new("ScreenGui")
-					newGui.DisplayOrder = Main.DisplayOrders.Menu
+					local newGui = sxCreateSurfaceRoot()
+					sxSetSurfaceRootDisplayOrder(newGui, Main.DisplayOrders.Menu)
 					dragTree.Parent = newGui
 					Lib.ShowGui(newGui)
 
@@ -2328,7 +3011,7 @@ local function launchAldybeeeDex()
 					})
 					dragOutline.Parent = treeFrame
 
-					local mouse = Main.Mouse or service.Players.LocalPlayer:GetMouse()
+					local mouse = Main.Mouse or sxCreateSurfaceMouseProxy(service.Players.LocalPlayer:GetMouse())
 					local function move()
 						local posX = mouse.X - offX
 						local posY = mouse.Y - offY
@@ -2415,15 +3098,17 @@ local function launchAldybeeeDex()
 					end)
 
 					newEntry.InputBegan:Connect(function(input)
+						local activeContext = Lib.ActiveContextMenu
+						if activeContext and activeContext.Gui and activeContext.Gui.Parent and activeContext.Gui.Visible then return end
 						if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 							local releaseEvent, mouseEvent
 
-							local mouse = Main.Mouse or plr:GetMouse()
+							local mouse = Main.Mouse or sxCreateSurfaceMouseProxy(plr:GetMouse())
 							local startX, startY
 
 							if input.UserInputType == Enum.UserInputType.Touch then
-								startX = input.Position.X
-								startY = input.Position.Y
+								startX = sxGetSurfacePointerPosition(input).X
+								startY = sxGetSurfacePointerPosition(input).Y
 							else
 								startX = mouse.X
 								startY = mouse.Y
@@ -2444,8 +3129,8 @@ local function launchAldybeeeDex()
 									local currentX, currentY
 
 									if input.UserInputType == Enum.UserInputType.Touch then
-										currentX = input.Position.X
-										currentY = input.Position.Y
+										currentX = sxGetSurfacePointerPosition(input).X
+										currentY = sxGetSurfacePointerPosition(input).Y
 									else
 										currentX = mouse.X
 										currentY = mouse.Y
@@ -2493,6 +3178,8 @@ local function launchAldybeeeDex()
 					end)
 
 					newEntry.Indent.Expand.MouseButton1Down:Connect(function()
+						local activeContext = Lib.ActiveContextMenu
+						if activeContext and activeContext.Gui and activeContext.Gui.Parent and activeContext.Gui.Visible then return end
 						local node = tree[index + Explorer.Index]
 						if not node or #node == 0 then return end
 
@@ -2711,7 +3398,7 @@ local function launchAldybeeeDex()
 				end
 
 				Explorer.ShowRightClick = function(MousePos)
-					local Mouse = MousePos or Main.Mouse
+					local Mouse = Main.Mouse
 					local context = Explorer.RightClickContext
 					local absoluteSize = context.Gui.AbsoluteSize
 					context.MaxHeight = (absoluteSize.Y <= 600 and (absoluteSize.Y - 40)) or nil
@@ -2816,14 +3503,15 @@ local function launchAldybeeeDex()
 						context:AddRegistered("HIDE_NIL")
 					end
 
-					Explorer.LastRightClickX, Explorer.LastRightClickY = Mouse.X, Mouse.Y
-					context:Show(Mouse.X, Mouse.Y)
+					local pointer = sxGetSurfacePointerPosition()
+					Explorer.LastRightClickX, Explorer.LastRightClickY = pointer.X, pointer.Y
+					context:Show(pointer.X, pointer.Y)
 				end
 
 				Explorer.InitRightClick = function()
 					local context = Lib.ContextMenu.new()
 
-					context:Register("CUT",{Name = "Cut", IconMap = Explorer.MiscIcons, Icon = "Cut", DisabledIcon = "Cut_Disabled", Shortcut = "Ctrl+Z", OnClick = function()
+					context:Register("CUT",{Name = "Cut", IconMap = Explorer.MiscIcons, Icon = "Cut", DisabledIcon = "Cut_Disabled", Shortcut = "Ctrl+X", OnClick = function()
 						local destroy,clone = game.Destroy,game.Clone
 						local sList,newClipboard = selection.List,{}
 						local count = 1
@@ -3435,6 +4123,62 @@ local function launchAldybeeeDex()
 					end})
 
 					Explorer.RightClickContext = context
+
+					-- Context-menu shortcut labels are not bindings by themselves. Route
+					-- keyboard input to the registered Explorer actions while Explorer (or
+					-- its own context popup) is active. TextBox editing keeps precedence.
+					if Explorer.ShortcutConnection then
+						pcall(function() Explorer.ShortcutConnection:Disconnect() end)
+						Explorer.ShortcutConnection = nil
+					end
+					Explorer.ShortcutConnection = service.UserInputService.InputBegan:Connect(function(input)
+						if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+						if service.UserInputService:GetFocusedTextBox() then return end
+						local activePopup = Lib.ActiveContextMenu == context and context.Gui and context.Gui.Visible
+						local explorerWindow = Explorer.Window
+						local explorerVisible = Explorer.Active and explorerWindow and explorerWindow.Gui and explorerWindow.Gui.Visible
+						if not explorerVisible and not activePopup then return end
+
+						local ctrl = service.UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+							or service.UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+						local shift = service.UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+							or service.UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+						local key = input.KeyCode
+						local actionId
+
+						if ctrl and shift and key == Enum.KeyCode.V then
+							actionId = "PASTE"
+						elseif ctrl and not shift and key == Enum.KeyCode.X then
+							actionId = "CUT"
+						elseif ctrl and not shift and key == Enum.KeyCode.C then
+							actionId = "COPY"
+						elseif ctrl and not shift and key == Enum.KeyCode.D then
+							actionId = "DUPLICATE"
+						elseif ctrl and not shift and key == Enum.KeyCode.G then
+							actionId = "GROUP"
+						elseif ctrl and not shift and key == Enum.KeyCode.U then
+							actionId = "UNGROUP"
+						elseif not ctrl and key == Enum.KeyCode.Delete then
+							actionId = shift and "DELETE_CHILDREN" or "DELETE"
+						elseif not ctrl and not shift and key == Enum.KeyCode.F2 then
+							actionId = "RENAME"
+						end
+						if not actionId then return end
+
+						local selectedCount = selection and selection.List and #selection.List or 0
+						if selectedCount == 0 then return end
+						if actionId == "PASTE" and (not clipboard or #clipboard == 0) then return end
+						if actionId == "DELETE_CHILDREN" and selectedCount ~= 1 then return end
+						if actionId == "RENAME" and selectedCount ~= 1 then return end
+
+						local registered = context.Registered and context.Registered[actionId]
+						if not registered or type(registered.OnClick) ~= "function" then return end
+						local okAction, actionErr = pcall(registered.OnClick, registered.Name)
+						if not okAction then
+							warn("[ALDYBEEE DEX] Shortcut action failed (" .. tostring(actionId) .. "): " .. tostring(actionErr))
+						end
+						if Lib.ActiveContextMenu == context then context:Hide() end
+					end)
 				end
 
 				Explorer.HideNilInstances = function()
@@ -3547,7 +4291,7 @@ local function launchAldybeeeDex()
 						Anchored = true
 					},
 					["GuiObject"] = {
-						Position = function(Obj) return (Obj.Parent:IsA("ScreenGui") and UDim2.new(0.5, 0, 0.5, 0)) or Obj.Position end,
+						Position = function(Obj) return (sxIsSurfaceRoot(Obj.Parent) and UDim2.new(0.5, 0, 0.5, 0)) or Obj.Position end,
 						Active = true
 					}
 				}
@@ -3565,9 +4309,14 @@ local function launchAldybeeeDex()
 					})
 
 					local classes = {}
+					local blockedContainerClasses = {
+						[SX_LEGACY_ROOT_CLASS] = true,
+						["Player" .. "Gui"] = true,
+						["BasePlayer" .. "Gui"] = true,
+					}
 					for i,class in next,API.Classes do
 						local tags = class.Tags
-						if not tags.NotCreatable and not tags.Service then
+						if not tags.NotCreatable and not tags.Service and not blockedContainerClasses[class.Name] then
 							local rmdEntry = RMD.Classes[class.Name]
 							classes[#classes+1] = {class,rmdEntry and rmdEntry.ClassCategory or "Uncategorized"}
 						end
@@ -3591,6 +4340,10 @@ local function launchAldybeeeDex()
 					end
 
 					local function onClick(className)
+						if blockedContainerClasses[className] then
+							warn("[SECTOR X] Class container GUI lama dinonaktifkan; gunakan CoreGui SurfaceRoot.")
+							return
+						end
 						local sList = selection.List
 						local instNew = Instance.new
 						for i = 1,#sList do
@@ -4161,8 +4914,14 @@ return search]==]
 
 						if button == 1 then
 							if combo == 2 then
-								if node.Obj:IsA("LuaSourceContainer") then
-									ScriptViewer.ViewScript(node.Obj)
+								if node.Obj and node.Obj:IsA("LuaSourceContainer") then
+									-- A single click only selects. Open the source editor on double-click.
+									if ScriptViewer and type(ScriptViewer.ViewScript) == "function" then
+										local okView, viewErr = pcall(ScriptViewer.ViewScript, node.Obj)
+										if not okView then
+											warn("[ALDYBEEE DEX] Gagal membuka source pada double-click: " .. tostring(viewErr))
+										end
+									end
 								elseif #node > 0 and expanded[node] ~= 0 then
 									expanded[node] = not expanded[node]
 									Explorer.Update()
@@ -4302,9 +5061,9 @@ return search]==]
 					local isa = game.IsA
 					local clone = game.Clone
 					if not holder then
-						holder = Instance.new("ScreenGui")
+						holder = sxCreateSurfaceRoot()
 						holder.Name = "ExplorerSelections"
-						holder.DisplayOrder = Main.DisplayOrders.Core
+						sxSetSurfaceRootDisplayOrder(holder, Main.DisplayOrders.Core)
 						Lib.ShowGui(holder)
 						Explorer.SelectionVisualsHolder = holder
 						Explorer.SelectionVisualCons = {}
@@ -4396,6 +5155,8 @@ return search]==]
 					selection.Changed:Connect(Properties.ShowExplorerProps)
 					Explorer.Selection = selection
 
+					-- Script source opens only on a double-click in ClickSystem.OnDown.
+
 					Explorer.InitRightClick()
 					Explorer.InitInsertObject()
 					Explorer.SetSortingEnabled(Settings.Explorer.Sorting)
@@ -4428,6 +5189,7 @@ return search]==]
 
 					Explorer.GuiElems.ToolBar = toolBar
 					Explorer.GuiElems.TreeFrame = treeFrame
+					Explorer.GuiElems.ScrollCorner = explorerItems.ScrollCorner
 
 					if Settings.Explorer.AutoUpdateMode >= 1 then
 						toolBar.Refresh.Visible = true
@@ -5364,7 +6126,6 @@ return search]==]
 								["PathfindingService"] = 37;
 								["Platform"] = 35;
 								["Player"] = 12;
-								["PlayerGui"] = 46;
 								["Players"] = 21;
 								["PlayerScripts"] = 82;
 								["PointLight"] = 13;
@@ -5398,7 +6159,6 @@ return search]==]
 								["RotateP"] = 34;
 								["RotateV"] = 34;
 								["RunService"] = 66;
-								["ScreenGui"] = 47;
 								["Script"] = 6;
 								["ScrollingFrame"] = 48;
 								["Seat"] = 35;
@@ -5510,7 +6270,6 @@ return search]==]
 								BadgeService = 41,
 								BallSocketConstraint = 42,
 								BasePart = 43,
-								BasePlayerGui = 44,
 								BaseScript = 45,
 								BaseWrap = 46,
 								Beam = 47,
@@ -5823,7 +6582,6 @@ return search]==]
 								Platform = 354,
 								Player = 355,
 								PlayerEmulatorService = 356,
-								PlayerGui = 357,
 								PlayerMouse = 358,
 								Players = 359,
 								PlayerScripts = 360,
@@ -5894,7 +6652,6 @@ return search]==]
 								RunningAverageTimeIntervalItem = 425,
 								RunService = 426,
 								RuntimeScriptService = 427,
-								ScreenGui = 428,
 								ScreenshotHud = 429,
 								Script = 430,
 								ScriptChangeService = 431,
@@ -6277,7 +7034,6 @@ return search]==]
 								RodConstraint = 193,
 								RopeConstraint = 194,
 								Rotate = 195,
-								ScreenGui = 196,
 								Script = 197,
 								ScrollingFrame = 198,
 								Seat = 199,
@@ -6550,9 +7306,22 @@ return search]==]
 				Lib.ScrollBar = (function()
 					local funcs = {}
 					local user = service.UserInputService
-					local mouse = plr:GetMouse()
+					local mouse = sxCreateSurfaceMouseProxy(plr:GetMouse())
 					local checkMouseInGui = Lib.CheckMouseInGui
 					local createArrow = Lib.CreateArrow
+
+					local function ensureArrow(button, direction)
+						if not button or not button.Parent then return nil end
+						local arrow = button:FindFirstChild("Arrow")
+						if arrow then return arrow end
+						local ok, created = pcall(createArrow, 16, 4, direction)
+						if ok and created then
+							created.Name = "Arrow"
+							created.Parent = button
+							return created
+						end
+						return nil
+					end
 
 					local function drawThumb(self)
 						local total = self.TotalSpace
@@ -6814,24 +7583,26 @@ return search]==]
 							self:UpdateMarkers()
 						end
 
+						local arrow1 = ensureArrow(button1, self.Horizontal and "left" or "up")
+						local arrow2 = ensureArrow(button2, self.Horizontal and "right" or "down")
 						if self:CanScrollUp() then
-							for i,v in pairs(button1.Arrow:GetChildren()) do
-								v.BackgroundTransparency = 0
+							if arrow1 then
+								for _,v in ipairs(arrow1:GetChildren()) do v.BackgroundTransparency = 0 end
 							end
 						else
 							button1.BackgroundTransparency = 1
-							for i,v in pairs(button1.Arrow:GetChildren()) do
-								v.BackgroundTransparency = 0.5
+							if arrow1 then
+								for _,v in ipairs(arrow1:GetChildren()) do v.BackgroundTransparency = 0.5 end
 							end
 						end
 						if self:CanScrollDown() then
-							for i,v in pairs(button2.Arrow:GetChildren()) do
-								v.BackgroundTransparency = 0
+							if arrow2 then
+								for _,v in ipairs(arrow2:GetChildren()) do v.BackgroundTransparency = 0 end
 							end
 						else
 							button2.BackgroundTransparency = 1
-							for i,v in pairs(button2.Arrow:GetChildren()) do
-								v.BackgroundTransparency = 0.5
+							if arrow2 then
+								for _,v in ipairs(arrow2:GetChildren()) do v.BackgroundTransparency = 0.5 end
 							end
 						end
 
@@ -6911,10 +7682,12 @@ return search]==]
 						self.Gui.BackgroundColor3 = data.FrameColor or Color3.new(0,0,0)
 						self.GuiElems.Button1.BackgroundColor3 = data.ButtonColor or Color3.new(0,0,0)
 						self.GuiElems.Button2.BackgroundColor3 = data.ButtonColor or Color3.new(0,0,0)
-						for i,v in pairs(self.GuiElems.Button1.Arrow:GetChildren()) do
+						local arrow1 = ensureArrow(self.GuiElems.Button1, self.Horizontal and "left" or "up")
+						local arrow2 = ensureArrow(self.GuiElems.Button2, self.Horizontal and "right" or "down")
+						for _,v in ipairs(arrow1 and arrow1:GetChildren() or {}) do
 							v.BackgroundColor3 = data.ArrowColor or Color3.new(0,0,0)
 						end
-						for i,v in pairs(self.GuiElems.Button2.Arrow:GetChildren()) do
+						for _,v in ipairs(arrow2 and arrow2:GetChildren() or {}) do
 							v.BackgroundColor3 = data.ArrowColor or Color3.new(0,0,0)
 						end
 					end
@@ -6959,7 +7732,7 @@ return search]==]
 				Lib.Window = (function()
 					local funcs = {}
 					local static = {MinWidth = 200, FreeWidth = 200}
-					local mouse = plr:GetMouse()
+					local mouse = sxCreateSurfaceMouseProxy(plr:GetMouse())
 					local sidesGui, alignIndicator
 					local visibleWindows = {}
 					local leftSide = {Width = 300, Windows = {}, ResizeCons = {}, Hidden = true}
@@ -7008,8 +7781,8 @@ return search]==]
 
 									local releaseEvent, mouseEvent
 
-									local offX = input.Position.X - resizer.AbsolutePosition.X
-									local offY = input.Position.Y - resizer.AbsolutePosition.Y
+									local offX = sxGetSurfacePointerPosition(input).X - resizer.AbsolutePosition.X
+									local offY = sxGetSurfacePointerPosition(input).Y - resizer.AbsolutePosition.Y
 
 									self.Resizing = resizer
 
@@ -7025,8 +7798,8 @@ return search]==]
 									mouseEvent = service.UserInputService.InputChanged:Connect(function(input)
 										if self.Resizable and self.ResizableInternal and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 											self:StopTweens()
-											local deltaX = input.Position.X - resizer.AbsolutePosition.X - offX
-											local deltaY = input.Position.Y - resizer.AbsolutePosition.Y - offY
+											local deltaX = sxGetSurfacePointerPosition(input).X - resizer.AbsolutePosition.X - offX
+											local deltaY = sxGetSurfacePointerPosition(input).Y - resizer.AbsolutePosition.Y - offY
 
 											if guiMain.AbsoluteSize.X + deltaX * signX < self.MinX then deltaX = signX * (self.MinX - guiMain.AbsoluteSize.X) end
 											if guiMain.AbsoluteSize.Y + deltaY * signY < self.MinY then deltaY = signY * (self.MinY - guiMain.AbsoluteSize.Y) end
@@ -7103,7 +7876,7 @@ return search]==]
 
 					local createGui = function(self)
 						local gui = create({
-							{1,"ScreenGui",{Name="Window",}},
+							{1,SX_SURFACE_ROOT_CLASS,{Name="Window",}},
 							{2,"Frame",{Active=true,BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,BorderSizePixel=0,Name="Main",Parent={1},Position=UDim2.new(0.40000000596046,0,0.40000000596046,0),Size=UDim2.new(0,300,0,300),}},
 							{3,"Frame",{BackgroundColor3=Color3.new(0.17647059261799,0.17647059261799,0.17647059261799),BackgroundTransparency=0.25,BorderSizePixel=0,Name="Content",Parent={2},Position=UDim2.new(0,0,0,20),Size=UDim2.new(1,0,1,-20),ClipsDescendants=true}},
 							{4,"Frame",{BackgroundColor3=Color3.fromRGB(33,33,33),BorderSizePixel=0,Name="Line",Parent={3},Size=UDim2.new(1,0,0,1),}},
@@ -7154,8 +7927,8 @@ return search]==]
 									local maxX = sidesGui.AbsoluteSize.X
 									local initX = guiMain.AbsolutePosition.X
 									local initY = guiMain.AbsolutePosition.Y
-									local offX = input.Position.X - initX
-									local offY = input.Position.Y - initY
+									local offX = sxGetSurfacePointerPosition(input).X - initX
+									local offY = sxGetSurfacePointerPosition(input).Y - initY
 
 									local alignInsertPos, alignInsertSide
 
@@ -7178,13 +7951,13 @@ return search]==]
 										if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and self.Draggable and not self.Closed and ButtonDown then
 											if self.Aligned then
 												if leftSide.Resizing or rightSide.Resizing then return end
-												local posX, posY = input.Position.X - offX, input.Position.Y - offY
+												local posX, posY = sxGetSurfacePointerPosition(input).X - offX, sxGetSurfacePointerPosition(input).Y - offY
 												local delta = math.sqrt((posX - initX)^2 + (posY - initY)^2)
 												if delta >= 5 then
 													self:SetAligned(false)
 												end
 											else
-												local inputX, inputY = input.Position.X, input.Position.Y
+												local inputX, inputY = sxGetSurfacePointerPosition(input).X, sxGetSurfacePointerPosition(input).Y
 												local posX, posY = inputX - offX, inputY - offY
 												if posY < 0 then posY = 0 end
 												guiMain.Position = UDim2.new(0, posX, 0, posY)
@@ -7344,8 +8117,8 @@ return search]==]
 								elseif input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 									local releaseEvent, inputEvent
 
-									local offX = input.Position.X - resizer.AbsolutePosition.X
-									local offY = input.Position.Y - resizer.AbsolutePosition.Y
+									local offX = sxGetSurfacePointerPosition(input).X - resizer.AbsolutePosition.X
+									local offY = sxGetSurfacePointerPosition(input).Y - resizer.AbsolutePosition.Y
 
 									side.Resizing = resizer
 									resizer.BackgroundColor3 = theme.MainColor2
@@ -7369,7 +8142,7 @@ return search]==]
 
 										if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 											if dir == "V" then
-												local delta = input.Position.Y - resizer.AbsolutePosition.Y - offY
+												local delta = sxGetSurfacePointerPosition(input).Y - resizer.AbsolutePosition.Y - offY
 
 												if delta > 0 then
 													local neededSize = delta
@@ -7396,7 +8169,7 @@ return search]==]
 											elseif dir == "H" then
 												local maxWidth = math.max(300, sidesGui.AbsoluteSize.X - static.FreeWidth)
 												local otherSide = (side == leftSide and rightSide or leftSide)
-												local delta = input.Position.X - resizer.AbsolutePosition.X - offX
+												local delta = sxGetSurfacePointerPosition(input).X - resizer.AbsolutePosition.X - offX
 												delta = (side == leftSide and delta or -delta)
 
 												local proposedSize = math.max(static.MinWidth, side.Width + delta)
@@ -7461,10 +8234,10 @@ return search]==]
 							if not isEnd then
 								local newTemplate = template:Clone()
 								newTemplate.Position = UDim2.new(1,-side.Width,0,currentPos-4)
-								side.ResizeCons[#side.ResizeCons+1] = v.Gui.Main:GetPropertyChangedSignal("Size"):Connect(function()
+								side.ResizeCons[#side.ResizeCons+1] = v.GuiElems.Main:GetPropertyChangedSignal("Size"):Connect(function()
 									newTemplate.Position = UDim2.new(1,-side.Width,0, v.GuiElems.Main.Position.Y.Offset + v.GuiElems.Main.Size.Y.Offset)
 								end)
-								side.ResizeCons[#side.ResizeCons+1] = v.Gui.Main:GetPropertyChangedSignal("Position"):Connect(function()
+								side.ResizeCons[#side.ResizeCons+1] = v.GuiElems.Main:GetPropertyChangedSignal("Position"):Connect(function()
 									newTemplate.Position = UDim2.new(1,-side.Width,0, v.GuiElems.Main.Position.Y.Offset + v.GuiElems.Main.Size.Y.Offset)
 								end)
 								sideResizerHook(newTemplate,"V",side,i)
@@ -7510,7 +8283,7 @@ return search]==]
 						updateSide(rightSide,noTween)
 						local count = 0
 						for i = #visibleWindows,1,-1 do
-							visibleWindows[i].Gui.DisplayOrder = displayOrderStart + count
+							sxSetSurfaceRootDisplayOrder(visibleWindows[i].Gui, displayOrderStart + count)
 							Lib.ShowGui(visibleWindows[i].Gui)
 							count = count + 1
 						end
@@ -7622,8 +8395,8 @@ return search]==]
 						self:SetAligned(true)
 						self.Side = side
 						self.SizeX = side.Width
-						self.Gui.DisplayOrder = sideDisplayOrder + 1
-						for i,v in pairs(side.Windows) do v.Gui.DisplayOrder = sideDisplayOrder end
+						sxSetSurfaceRootDisplayOrder(self.Gui, sideDisplayOrder + 1)
+						for i,v in pairs(side.Windows) do sxSetSurfaceRootDisplayOrder(v.Gui, sideDisplayOrder) end
 						pos = math.min(#side.Windows+1, pos or 1)
 						self.SidePos = pos
 						table.insert(side.Windows, pos, self)
@@ -7669,7 +8442,7 @@ return search]==]
 						end
 
 						self.Aligned = false
-						self.Gui.Parent = nil
+						self.Gui.Visible = false
 						updateWindows(true)
 					end
 
@@ -7810,7 +8583,7 @@ return search]==]
 						displayOrderStart = Main.DisplayOrders.Window
 						sideDisplayOrder = Main.DisplayOrders.SideWindow
 
-						sidesGui = Instance.new("ScreenGui")
+						sidesGui = sxCreateSurfaceRoot()
 						local leftFrame = create({
 							{1,"Frame",{Active=true,Name="LeftSide",BackgroundColor3=Color3.new(0.17647059261799,0.17647059261799,0.17647059261799),BackgroundTransparency=0.25,BorderSizePixel=0,}},
 							{2,"TextButton",{AutoButtonColor=false,BackgroundColor3=Color3.new(0.2549019753933,0.2549019753933,0.2549019753933),BorderSizePixel=0,Font=3,Name="Resizer",Parent={1},Size=UDim2.new(0,5,1,0),Text="",TextColor3=Color3.new(0,0,0),TextSize=14,}},
@@ -7840,8 +8613,8 @@ return search]==]
 						sideResizerHook(leftFrame.Resizer,"H",leftSide)
 						sideResizerHook(rightFrame.Resizer,"H",rightSide)
 
-						alignIndicator = Instance.new("ScreenGui")
-						alignIndicator.DisplayOrder = Main.DisplayOrders.Core
+						alignIndicator = sxCreateSurfaceRoot()
+						sxSetSurfaceRootDisplayOrder(alignIndicator, Main.DisplayOrders.Core)
 						local indicator = Instance.new("Frame",alignIndicator)
 						indicator.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
 						indicator.BorderSizePixel = 0
@@ -7878,7 +8651,7 @@ return search]==]
 							updateWindows(true)
 						end)
 
-						sidesGui.DisplayOrder = sideDisplayOrder - 1
+						sxSetSurfaceRootDisplayOrder(sidesGui, sideDisplayOrder - 1)
 						Lib.ShowGui(sidesGui)
 						updateSideFrames()
 					end
@@ -7910,6 +8683,12 @@ return search]==]
 							OnRestore = Lib.Signal.new()
 						},mt)
 						obj.Gui = createGui(obj)
+						-- A new Window starts with Closed = true, so its CoreGui root must
+						-- start hidden as well. Window:Show() reveals it through Lib.ShowGui.
+						if obj.Gui and sxIsSurfaceRoot(obj.Gui) then
+							obj.Gui.Visible = false
+							obj.Gui:SetAttribute("SX_WindowInitiallyHidden", true)
+						end
 						return obj
 					end
 
@@ -7922,7 +8701,7 @@ return search]==]
 
 					local function createGui(self)
 						local contextGui = create({
-							{1,"ScreenGui",{DisplayOrder=1000000,Name="Context",ZIndexBehavior=1,}},
+							{1,SX_SURFACE_ROOT_CLASS,{DisplayOrder=1000000,Name="Context",ZIndexBehavior=1,}},
 							{2,"Frame",{Active=true,BackgroundColor3=Color3.new(0.14117647707462,0.14117647707462,0.14117647707462),BorderColor3=Color3.new(0.14117647707462,0.14117647707462,0.14117647707462),Name="Main",Parent={1},Position=UDim2.new(0.5,-100,0.5,-150),Size=UDim2.new(0,200,0,100),}},
 							{3,"UICorner",{CornerRadius=UDim.new(0,4),Parent={2},}},
 							{4,"Frame",{BackgroundColor3=Color3.new(0.17647059261799,0.17647059261799,0.17647059261799),Name="Container",Parent={2},Position=UDim2.new(0,1,0,1),Size=UDim2.new(1,-2,1,-2),}},
@@ -7950,6 +8729,34 @@ return search]==]
 						self.GuiElems.Divider = contextGui.Divider
 						self.GuiElems.SearchFrame = contextGui.Main.Container.SearchFrame
 						self.GuiElems.SearchBar = self.GuiElems.SearchFrame.SearchContainer.SearchBox
+
+						-- A GuiButton with Modal=true is used instead of an Active Frame.
+						-- Frame.Active alone does not reliably block input across separate CoreGui SurfaceGui layers.
+						local inputShield = Instance.new("TextButton")
+						inputShield.Name = "ContextInputShield"
+						inputShield.Text = ""
+						inputShield.BackgroundTransparency = 1
+						inputShield.BorderSizePixel = 0
+						inputShield.AutoButtonColor = false
+						inputShield.TextTransparency = 1
+						inputShield.Position = UDim2.fromScale(0, 0)
+						inputShield.Size = UDim2.fromScale(1, 1)
+						inputShield.Active = true
+						inputShield.Selectable = false
+						pcall(function() inputShield.Modal = true end)
+						inputShield.ZIndex = 1
+						inputShield.Parent = contextGui
+						self.GuiElems.InputShield = inputShield
+						contextGui.Active = false
+						self.GuiElems.Main.ZIndex = 2
+						self.GuiElems.Main.Active = true
+						self.GuiElems.List.Active = true
+						-- Keep all popup descendants above the modal shield.
+						for _, descendant in ipairs(self.GuiElems.Main:GetDescendants()) do
+							if descendant:IsA("GuiObject") then
+								descendant.ZIndex = math.max(descendant.ZIndex, 3)
+							end
+						end
 						Lib.ViewportTextBox.convert(self.GuiElems.SearchBar)
 
 						self.GuiElems.SearchBar:GetPropertyChangedSignal("Text"):Connect(function()
@@ -8118,25 +8925,25 @@ return search]==]
 									end
 								end
 
-								if not item.Disabled then
-									if item.OnClick then
-										newEntry.MouseButton1Click:Connect(function()
-											item.OnClick(item.Name)
-											if not item.NoHide then
-												self:Hide()
-											end
-										end)
+									-- Native GuiButton click signals are unreliable on the executor's
+									-- independent CoreGui SurfaceGui layers. The global pointer router below
+									-- executes the same callbacks after explicit viewport hit-testing.
+									if not self.ManualPointerDispatch and not item.Disabled then
+										if item.OnClick then
+											newEntry.MouseButton1Click:Connect(function()
+												local okAction, actionErr = pcall(item.OnClick, item.Name)
+												if not okAction then warn("[ALDYBEEE DEX] Context action failed: " .. tostring(actionErr)) end
+												if not item.NoHide then self:Hide() end
+											end)
+										end
+										if item.OnRightClick then
+											newEntry.MouseButton2Click:Connect(function()
+												local okAction, actionErr = pcall(item.OnRightClick, item.Name)
+												if not okAction then warn("[ALDYBEEE DEX] Context right-click action failed: " .. tostring(actionErr)) end
+												if not item.NoHide then self:Hide() end
+											end)
+										end
 									end
-
-									if item.OnRightClick then
-										newEntry.MouseButton2Click:Connect(function()
-											item.OnRightClick(item.Name)
-											if not item.NoHide then
-												self:Hide()
-											end
-										end)
-									end
-								end
 
 								newEntry.InputBegan:Connect(function(input)
 									if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
@@ -8151,12 +8958,115 @@ return search]==]
 								end)
 
 								newEntry.Visible = true
+								newEntry.Active = true
+								newEntry.Selectable = false
+								newEntry.AutoButtonColor = false
 								map[item] = newEntry
 								newEntry.Parent = contextList
 							end
 						end
+						if self.GuiElems and self.GuiElems.Main then
+							for _, descendant in ipairs(self.GuiElems.Main:GetDescendants()) do
+								if descendant:IsA("GuiObject") then
+									descendant.ZIndex = math.max(descendant.ZIndex, 3)
+								end
+							end
+						end
 						self.Updated = true
 					end
+
+						local function pointInsideGui(guiObject, point)
+							if not guiObject or not guiObject.Parent or not guiObject.Visible then return false end
+							local position = guiObject.AbsolutePosition
+							local size = guiObject.AbsoluteSize
+							return point.X >= position.X and point.X <= position.X + size.X
+								and point.Y >= position.Y and point.Y <= position.Y + size.Y
+						end
+
+						local function disconnectPointerRouter(self)
+							for _, key in ipairs({"RouterBegan", "RouterEnded", "RouterChanged"}) do
+								local connection = self[key]
+								if connection then pcall(function() connection:Disconnect() end); self[key] = nil end
+							end
+							self.PointerPressed = nil
+						end
+
+						local function invokePointerItem(self, input, point)
+							local inputType = input.UserInputType
+							local isPrimary = inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch
+							local isSecondary = inputType == Enum.UserInputType.MouseButton2
+							local main = self.GuiElems and self.GuiElems.Main
+							if not main or not pointInsideGui(main, point) then self:Hide(); return end
+
+							local searchBar = self.GuiElems.SearchBar
+							if self.SearchEnabled and pointInsideGui(searchBar, point) then
+								pcall(function() searchBar:CaptureFocus() end)
+								return
+							end
+
+							for item, entry in pairs(self.ItemToEntryMap or {}) do
+								if item and entry and not item.Divider and entry.Visible and pointInsideGui(entry, point) then
+									if item.Disabled then return end
+									local callback = isSecondary and item.OnRightClick or (isPrimary and item.OnClick)
+									if type(callback) == "function" then
+										local okAction, actionErr = pcall(callback, item.Name)
+										if not okAction then
+											warn("[ALDYBEEE DEX] Context action failed: " .. tostring(actionErr))
+										end
+										if not item.NoHide then self:Hide() end
+									end
+									return
+								end
+							end
+							-- Clicks inside the popup but outside a row are intentionally consumed.
+						end
+
+						local function connectPointerRouter(self)
+							local previousContext = Lib.ActiveContextMenu
+							if previousContext and previousContext ~= self then
+								pcall(function() previousContext:Hide() end)
+							end
+							disconnectPointerRouter(self)
+							self.ManualPointerDispatch = true
+							Lib.ActiveContextMenu = self
+							local inputService = service.UserInputService
+							self.RouterBegan = inputService.InputBegan:Connect(function(input)
+								if Lib.ActiveContextMenu ~= self then return end
+								local inputType = input.UserInputType
+								if inputType ~= Enum.UserInputType.MouseButton1 and inputType ~= Enum.UserInputType.MouseButton2 and inputType ~= Enum.UserInputType.Touch then return end
+								local point = sxGetSurfacePointerPosition(input)
+								self.PointerPressed = {inputType = inputType, point = point, inside = pointInsideGui(self.GuiElems.Main, point)}
+							end)
+							self.RouterEnded = inputService.InputEnded:Connect(function(input)
+								if Lib.ActiveContextMenu ~= self then return end
+								local inputType = input.UserInputType
+								if inputType ~= Enum.UserInputType.MouseButton1 and inputType ~= Enum.UserInputType.MouseButton2 and inputType ~= Enum.UserInputType.Touch then return end
+								local pressed = self.PointerPressed
+								self.PointerPressed = nil
+								if not pressed then return end
+								local point = sxGetSurfacePointerPosition(input)
+								if not pressed.inside or not pointInsideGui(self.GuiElems.Main, point) then
+									self:Hide()
+									return
+								end
+								invokePointerItem(self, input, point)
+							end)
+							self.RouterChanged = inputService.InputChanged:Connect(function(input)
+								if Lib.ActiveContextMenu ~= self then return end
+								local point = sxGetSurfacePointerPosition(input)
+								if input.UserInputType == Enum.UserInputType.MouseMovement then
+									for item, entry in pairs(self.ItemToEntryMap or {}) do
+										if entry and entry.Parent and not (item and item.Disabled) and not (item and item.Divider) then
+											entry.BackgroundTransparency = pointInsideGui(entry, point) and 0 or 1
+										end
+									end
+								elseif input.UserInputType == Enum.UserInputType.MouseWheel and pointInsideGui(self.GuiElems.List, point) then
+									local maxY = math.max(0, self.GuiElems.List.CanvasSize.Y.Offset - self.GuiElems.List.AbsoluteSize.Y)
+									local nextY = math.clamp(self.GuiElems.List.CanvasPosition.Y - input.Position.Z * 36, 0, maxY)
+									self.GuiElems.List.CanvasPosition = Vector2.new(self.GuiElems.List.CanvasPosition.X, nextY)
+								end
+							end)
+						end
 
 					funcs.Show = function(self,x,y)
 						local elems = self.GuiElems
@@ -8169,19 +9079,32 @@ return search]==]
 						if not self.Updated then
 							self:Refresh()
 						end
+						for _, descendant in ipairs(elems.Main:GetDescendants()) do
+							if descendant:IsA("GuiObject") then
+								descendant.ZIndex = math.max(descendant.ZIndex, 3)
+							end
+						end
 
 						-- Vars
 						local reverseY = false
-						local x,y = x or mouse.X, y or mouse.Y
+						local x,y = tonumber(x) or mouse.X, tonumber(y) or mouse.Y
 						local maxX,maxY = mouse.ViewSizeX,mouse.ViewSizeY
 
-						-- Position and show
-						if x + self.Width > maxX then
-							x = self.ReverseX and x - self.Width or maxX - self.Width
-						end
+						-- Keep the popup in the same full-viewport coordinate space as hit-testing.
+						x = math.clamp(x, 0, math.max(0, maxX - self.Width))
+						y = math.clamp(y, 0, math.max(0, maxY - 24))
 						elems.Main.Position = UDim2.new(0,x,0,y)
 						elems.Main.Size = UDim2.new(0,self.Width,0,0)
-						self.Gui.DisplayOrder = Main.DisplayOrders.Menu
+						elems.Main.Active = true
+						elems.List.Active = true
+						if elems.InputShield then
+							elems.InputShield.Active = true
+							pcall(function() elems.InputShield.Modal = true end)
+						end
+						self.Gui.Active = true
+						-- Context is modal and must render above Explorer and Properties.
+						local coreOrder = Main.DisplayOrders and Main.DisplayOrders.Core or 101000
+						sxSetSurfaceRootDisplayOrder(self.Gui, math.max(coreOrder + 100, 102000))
 						Lib.ShowGui(self.Gui)
 
 						-- Size adjustment
@@ -8194,19 +9117,11 @@ return search]==]
 						end
 						if y + toSize > maxY then reverseY = true end
 
-						-- Close event
-						local closable
-						if self.CloseEvent then self.CloseEvent:Disconnect() end
-						self.CloseEvent = service.UserInputService.InputBegan:Connect(function(input)
-							if not closable then return end
-
-							if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-								if not Lib.CheckMouseInGui(elems.Main) then
-									self.CloseEvent:Disconnect()
-									self:Hide()
-								end
-							end
-						end)
+						-- Keep input ownership for the entire click gesture. Closing is deferred
+						-- until release so the click that dismisses the popup cannot hit Explorer.
+						if self.CloseEvent then self.CloseEvent:Disconnect(); self.CloseEvent = nil end
+						connectPointerRouter(self)
+						if elems.InputShield then elems.InputShield.Active = true end
 
 						-- Resize
 						if reverseY then
@@ -8218,14 +9133,26 @@ return search]==]
 							elems.Main:TweenSize(UDim2.new(0,self.Width,0,toSize),Enum.EasingDirection.Out,Enum.EasingStyle.Quart,0.2,true)
 						end
 
-						-- Close debounce
+						-- Let layout settle before focusing the optional search field
 						Lib.FastWait()
 						if self.SearchEnabled and self.FocusSearchOnShow then elems.SearchBar:CaptureFocus() end
-						closable = true
 					end
 
 					funcs.Hide = function(self)
-						self.Gui.Parent = nil
+						if self.CloseEvent then
+							self.CloseEvent:Disconnect()
+							self.CloseEvent = nil
+						end
+						disconnectPointerRouter(self)
+						if Lib.ActiveContextMenu == self then Lib.ActiveContextMenu = nil end
+						if self.GuiElems and self.GuiElems.InputShield then
+							self.GuiElems.InputShield.Active = false
+							pcall(function() self.GuiElems.InputShield.Modal = false end)
+						end
+						if self.Gui then
+							self.Gui.Active = false
+							self.Gui.Visible = false
+						end
 					end
 
 					funcs.ApplyTheme = function(self,data)
@@ -8242,7 +9169,7 @@ return search]==]
 
 					local mt = {__index = funcs}
 					local function new()
-						if not mouse then mouse = Main.Mouse or service.Players.LocalPlayer:GetMouse() end
+						if not mouse then mouse = Main.Mouse or sxCreateSurfaceMouseProxy(service.Players.LocalPlayer:GetMouse()) end
 
 						local obj = setmetatable({
 							Width = 200,
@@ -8257,9 +9184,18 @@ return search]==]
 							Items = {},
 							Registered = {},
 							GuiElems = {},
+							ManualPointerDispatch = true,
 							Theme = {}
 						},mt)
 						obj.Gui = createGui(obj)
+						-- Context starts as a hidden 200x100 root; leaving it visible
+						-- produces an empty black rectangle in the middle of the screen.
+						if obj.Gui then
+							obj.Gui.Visible = false
+							if Main and type(Main.SecureGui) == "function" then
+								Main.SecureGui(obj.Gui, false)
+							end
+						end
 						obj:ApplyTheme({})
 						return obj
 					end
@@ -8487,15 +9423,15 @@ return search]==]
 					end
 
 					local function setupMouseSelection(obj)
-						local mouse = plr:GetMouse()
+						local mouse = sxCreateSurfaceMouseProxy(plr:GetMouse())
 						local codeFrame = obj.GuiElems.LinesFrame
 						local lines = obj.Lines
 
 						codeFrame.InputBegan:Connect(function(input)
 							if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 								local fontSizeX, fontSizeY = math.ceil(obj.FontSize / 2), obj.FontSize
-								local relX = input.Position.X - codeFrame.AbsolutePosition.X
-								local relY = input.Position.Y - codeFrame.AbsolutePosition.Y
+								local relX = sxGetSurfacePointerPosition(input).X - codeFrame.AbsolutePosition.X
+								local relY = sxGetSurfacePointerPosition(input).Y - codeFrame.AbsolutePosition.Y
 								local selX = math.round(relX / fontSizeX) + obj.ViewX
 								local selY = math.floor(relY / fontSizeY) + obj.ViewY
 								local releaseEvent, inputEvent, scrollEvent
@@ -8509,8 +9445,8 @@ return search]==]
 								obj.FloatCursorX = selX
 
 								local function updateSelection()
-									local relX = input.Position.X - codeFrame.AbsolutePosition.X
-									local relY = input.Position.Y - codeFrame.AbsolutePosition.Y
+									local relX = sxGetSurfacePointerPosition(input).X - codeFrame.AbsolutePosition.X
+									local relY = sxGetSurfacePointerPosition(input).Y - codeFrame.AbsolutePosition.Y
 									local sel2X = math.max(0, math.round(relX / fontSizeX) + obj.ViewX)
 									local sel2Y = math.max(0, math.floor(relY / fontSizeY) + obj.ViewY)
 
@@ -8540,10 +9476,10 @@ return search]==]
 
 								inputEvent = service.UserInputService.InputChanged:Connect(function(input)
 									if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-										local upDelta = input.Position.Y - codeFrame.AbsolutePosition.Y
-										local downDelta = input.Position.Y - codeFrame.AbsolutePosition.Y - codeFrame.AbsoluteSize.Y
-										local leftDelta = input.Position.X - codeFrame.AbsolutePosition.X
-										local rightDelta = input.Position.X - codeFrame.AbsolutePosition.X - codeFrame.AbsoluteSize.X
+										local upDelta = sxGetSurfacePointerPosition(input).Y - codeFrame.AbsolutePosition.Y
+										local downDelta = sxGetSurfacePointerPosition(input).Y - codeFrame.AbsolutePosition.Y - codeFrame.AbsoluteSize.Y
+										local leftDelta = sxGetSurfacePointerPosition(input).X - codeFrame.AbsolutePosition.X
+										local rightDelta = sxGetSurfacePointerPosition(input).X - codeFrame.AbsolutePosition.X - codeFrame.AbsoluteSize.X
 
 										scrollPowerV = 0
 										scrollPowerH = 0
@@ -8974,7 +9910,7 @@ return search]==]
 						if input then
 							local linesFrame = self.GuiElems.LinesFrame
 							local frameX,frameY = linesFrame.AbsolutePosition.X,linesFrame.AbsolutePosition.Y
-							local mouseX,mouseY = input.Position.X,input.Position.Y
+							local mouseX,mouseY = sxGetSurfacePointerPosition(input).X,sxGetSurfacePointerPosition(input).Y
 							local fontSizeX,fontSizeY = math.ceil(self.FontSize/2),self.FontSize
 
 							self.CursorX = self.ViewX + math.round((mouseX - frameX) / fontSizeX)
@@ -9895,7 +10831,7 @@ return search]==]
 				Lib.BrickColorPicker = (function()
 					local funcs = {}
 					local paletteCount = 0
-					local mouse = service.Players.LocalPlayer:GetMouse()
+					local mouse = sxCreateSurfaceMouseProxy(service.Players.LocalPlayer:GetMouse())
 					local hexStartX = 4
 					local hexSizeX = 27
 					local hexTriangleStart = 1
@@ -9932,7 +10868,7 @@ return search]==]
 					local function hexInput(self, hex, color)
 						hex.InputBegan:Connect(function(input)
 							if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-								if isMouseInHexagon(hex, input.Position) then
+								if isMouseInHexagon(hex, sxGetSurfacePointerPosition(input)) then
 									self.OnSelect:Fire(color)
 									self:Close()
 								end
@@ -9941,7 +10877,7 @@ return search]==]
 
 						hex.InputChanged:Connect(function(input)
 							if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-								if isMouseInHexagon(hex, input.Position) then
+								if isMouseInHexagon(hex, sxGetSurfacePointerPosition(input)) then
 									self.OnPreview:Fire(color)
 								end
 							end
@@ -9950,7 +10886,7 @@ return search]==]
 
 					local function createGui(self)
 						local gui = create({
-							{1,"ScreenGui",{Name="BrickColor",}},
+							{1,SX_SURFACE_ROOT_CLASS,{Name="BrickColor",}},
 							{2,"Frame",{Active=true,BackgroundColor3=Color3.new(0.17647059261799,0.17647059261799,0.17647059261799),BorderColor3=Color3.new(0.1294117718935,0.1294117718935,0.1294117718935),Parent={1},Position=UDim2.new(0.40000000596046,0,0.40000000596046,0),Size=UDim2.new(0,337,0,380),}},
 							{3,"TextButton",{BackgroundColor3=Color3.new(0.2352941185236,0.2352941185236,0.2352941185236),BorderColor3=Color3.new(0.21568627655506,0.21568627655506,0.21568627655506),BorderSizePixel=0,Font=3,Name="MoreColors",Parent={2},Position=UDim2.new(0,5,1,-30),Size=UDim2.new(1,-10,0,25),Text="More Colors",TextColor3=Color3.new(1,1,1),TextSize=14,}},
 							{4,"ImageLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,BorderSizePixel=0,Image="rbxassetid://1281023007",ImageColor3=Color3.new(0.33333334326744,0.33333334326744,0.49803924560547),Name="Hex",Parent={2},Size=UDim2.new(0,35,0,35),Visible=false,}},
@@ -9989,10 +10925,11 @@ return search]==]
 						end)
 
 						self.Gui = gui
+						self.GuiFrame = colorFrame
 					end
 
 					funcs.SetMoreColorsVisible = function(self,vis)
-						local colorFrame = self.Gui.Frame
+						local colorFrame = self.GuiFrame
 						colorFrame.Size = UDim2.new(0,337,0,380 - (not vis and 33 or 0))
 						colorFrame.MoreColors.Visible = vis
 					end
@@ -10005,7 +10942,7 @@ return search]==]
 						local x,y = x or mouse.X, y or mouse.Y
 						local maxX,maxY = mouse.ViewSizeX,mouse.ViewSizeY
 						Lib.ShowGui(self.Gui)
-						local sizeX,sizeY = self.Gui.Frame.AbsoluteSize.X,self.Gui.Frame.AbsoluteSize.Y
+						local sizeX,sizeY = self.GuiFrame.AbsoluteSize.X,self.GuiFrame.AbsoluteSize.Y
 
 						if x + sizeX > maxX then x = self.ReverseX and x - sizeX or maxX - sizeX end
 						if y + sizeY > maxY then reverseY = true end
@@ -10018,7 +10955,7 @@ return search]==]
 								return
 							end
 
-							if not Lib.CheckMouseInGui(self.Gui.Frame) then
+							if not Lib.CheckMouseInGui(self.GuiFrame) then
 								self.CloseEvent:Disconnect()
 								self:Close()
 							end
@@ -10030,14 +10967,14 @@ return search]==]
 							y = newY >= 0 and newY or 0
 						end
 
-						self.Gui.Frame.Position = UDim2.new(0,x,0,y)
+						self.GuiFrame.Position = UDim2.new(0,x,0,y)
 
 						Lib.FastWait()
 						closable = true
 					end
 
 					funcs.Close = function(self)
-						self.Gui.Parent = nil
+						self.Gui.Visible = false
 						self.OnCancel:Fire()
 					end
 
@@ -10061,7 +10998,7 @@ return search]==]
 				Lib.ColorPicker = (function()
 					local funcs = {}
 					local user = service.UserInputService
-					local mouse = service.Players.LocalPlayer:GetMouse()
+					local mouse = sxCreateSurfaceMouseProxy(service.Players.LocalPlayer:GetMouse())
 
 					local function hookButtons(frame, func)
 						local function handleInput(input, direction)
@@ -10301,13 +11238,13 @@ return search]==]
 						local function setupDraggable(guiObj, updateFunc)
 							guiObj.InputBegan:Connect(function(input)
 								if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-									updateFunc(input.Position)
+									updateFunc(sxGetSurfacePointerPosition(input))
 									local connection
 									local releaseConnection
 
 									connection = user.InputChanged:Connect(function(input2)
 										if input2.UserInputType == Enum.UserInputType.MouseMovement or input2.UserInputType == Enum.UserInputType.Touch then
-											updateFunc(input2.Position)
+											updateFunc(sxGetSurfacePointerPosition(input2))
 										end
 									end)
 
@@ -10638,7 +11575,7 @@ return search]==]
 						}
 
 						local user = service.UserInputService
-						local mouse = service.Players.LocalPlayer:GetMouse()
+						local mouse = sxCreateSurfaceMouseProxy(service.Players.LocalPlayer:GetMouse())
 
 						for i = 2,10 do
 							local newLine = Instance.new("Frame")
@@ -10755,12 +11692,12 @@ return search]==]
 									mouseEvent = user.InputChanged:Connect(function(input)
 										if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 											local maxX = newMt.GuiElems.NumberLine.AbsoluteSize.X - 1
-											local relativeX = (input.Position.X - newMt.GuiElems.NumberLine.AbsolutePosition.X)
+											local relativeX = (sxGetSurfacePointerPosition(input).X - newMt.GuiElems.NumberLine.AbsolutePosition.X)
 											if relativeX < 0 then relativeX = 0 end
 											if relativeX > maxX then relativeX = maxX end
 
 											local maxY = newMt.GuiElems.NumberLine.AbsoluteSize.Y - 1
-											local relativeY = (input.Position.Y - newMt.GuiElems.NumberLine.AbsolutePosition.Y)
+											local relativeY = (sxGetSurfacePointerPosition(input).Y - newMt.GuiElems.NumberLine.AbsolutePosition.Y)
 											if relativeY < 0 then relativeY = 0 end
 											if relativeY > maxY then relativeY = maxY end
 
@@ -10874,12 +11811,12 @@ return search]==]
 								end
 
 								local maxX = newMt.GuiElems.NumberLine.AbsoluteSize.X - 1
-								local relativeX = (input.Position.X - newMt.GuiElems.NumberLine.AbsolutePosition.X)
+								local relativeX = (sxGetSurfacePointerPosition(input).X - newMt.GuiElems.NumberLine.AbsolutePosition.X)
 								if relativeX < 0 then relativeX = 0 end
 								if relativeX > maxX then relativeX = maxX end
 
 								local maxY = newMt.GuiElems.NumberLine.AbsoluteSize.Y - 1
-								local relativeY = (input.Position.Y - newMt.GuiElems.NumberLine.AbsolutePosition.Y)
+								local relativeY = (sxGetSurfacePointerPosition(input).Y - newMt.GuiElems.NumberLine.AbsolutePosition.Y)
 								if relativeY < 0 then relativeY = 0 end
 								if relativeY > maxY then relativeY = maxY end
 
@@ -11106,7 +12043,7 @@ return search]==]
 						}
 
 						local user = service.UserInputService
-						local mouse = service.Players.LocalPlayer:GetMouse()
+						local mouse = sxCreateSurfaceMouseProxy(service.Players.LocalPlayer:GetMouse())
 
 						newMt.Sequence = ColorSequence.new(Color3.new(1,1,1))
 
@@ -11140,7 +12077,7 @@ return search]==]
 									mouseEvent = user.InputChanged:Connect(function(input)
 										if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 											local maxSize = self.GuiElems.ColorLine.AbsoluteSize.X - 1
-											local relativeX = (input.Position.X - self.GuiElems.ColorLine.AbsolutePosition.X)
+											local relativeX = (sxGetSurfacePointerPosition(input).X - self.GuiElems.ColorLine.AbsolutePosition.X)
 											if relativeX < 0 then relativeX = 0 end
 											if relativeX > maxSize then relativeX = maxSize end
 											local raw = relativeX / maxSize
@@ -11172,7 +12109,7 @@ return search]==]
 						newMt.GuiElems.ColorLine.InputBegan:Connect(function(input)
 							if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and #newMt.Colors < 20 then
 								local maxSize = newMt.GuiElems.ColorLine.AbsoluteSize.X - 1
-								local relativeX = (input.Position.X - newMt.GuiElems.ColorLine.AbsolutePosition.X)
+								local relativeX = (sxGetSurfacePointerPosition(input).X - newMt.GuiElems.ColorLine.AbsolutePosition.X)
 								if relativeX < 0 then relativeX = 0 end
 								if relativeX > maxSize then relativeX = maxSize end
 
@@ -11199,7 +12136,7 @@ return search]==]
 						newMt.GuiElems.ColorLine.InputChanged:Connect(function(input)
 							if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 								local maxSize = newMt.GuiElems.ColorLine.AbsoluteSize.X - 1
-								local relativeX = (input.Position.X - newMt.GuiElems.ColorLine.AbsolutePosition.X)
+								local relativeX = (sxGetSurfacePointerPosition(input).X - newMt.GuiElems.ColorLine.AbsolutePosition.X)
 								if relativeX < 0 then relativeX = 0 end
 								if relativeX > maxSize then relativeX = maxSize end
 								newMt.GuiElems.Cursor.Visible = true
@@ -11649,6 +12586,12 @@ return search]==]
 					end
 
 					funcs.Trigger = function(self, item, button, X, Y)
+						-- Context menus use the global pointer router because independent CoreGui
+						-- SurfaceGui layers do not reliably provide modal pointer capture.
+						local activeContext = Lib.ActiveContextMenu
+						if activeContext and activeContext.Gui and activeContext.Gui.Parent and activeContext.Gui.Visible then
+							return
+						end
 						if table_find(self.AllowedButtons, button) then
 							if self.LastButton ~= button or self.LastItem ~= item or self.Combo == self.MaxCombo or tick_fn() - self.ClickId > self.ComboTime then
 								self.Combo = 0
@@ -11933,7 +12876,7 @@ return search]==]
 						if not ModelViewer.EnableInputCamera then return end
 						if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 							dragging = true
-							lastpos = input.Position
+							lastpos = sxGetSurfacePointerPosition(input)
 						elseif input.KeyCode == Enum.KeyCode.LeftShift then
 							ModelViewer.ZoomMultiplier = 10
 						end
@@ -11959,8 +12902,8 @@ return search]==]
 					viewportFrame.InputChanged:Connect(function(input)
 						if not ModelViewer.EnableInputCamera then return end
 						if dragging and input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-							local delta = input.Position - lastpos
-							lastpos = input.Position
+							local delta = sxGetSurfacePointerPosition(input) - lastpos
+							lastpos = sxGetSurfacePointerPosition(input)
 
 							rotationY -= delta.X * 0.01
 							rotationX -= delta.Y * 0.01
@@ -12181,12 +13124,17 @@ return search]==]
 
 				Notepad.Init = function()
 					window = Lib.Window.new()
-					window:SetTitle("Notepad")
-					window:Resize(500, 400)
+					window:SetTitle("ALDYBEEE Notepad")
+					window:Resize(760, 560)
+					window.MinX, window.MinY = 460, 300
+					window:SetResizable(true)
+					window:SetResizableInternal(true)
+					window.GuiElems.Main.AnchorPoint = Vector2.new(0.5, 0.5)
+					window.GuiElems.Main.Position = UDim2.new(0.5, 0, 0.5, 0)
 					Notepad.Window = window
 
 					local tabBar = Instance.new("ScrollingFrame", window.GuiElems.Content)
-					tabBar.Size = UDim2.new(1, -25, 0, 20)
+					tabBar.Size = UDim2.new(1, -28, 0, 22)
 					tabBar.BackgroundTransparency = 1
 					tabBar.CanvasSize = UDim2.new(0, 0, 0, 0)
 					tabBar.ScrollBarThickness = 0
@@ -12196,8 +13144,8 @@ return search]==]
 					tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
 					local addTabBtn = Instance.new("TextButton", window.GuiElems.Content)
-					addTabBtn.Size = UDim2.new(0, 25, 0, 20)
-					addTabBtn.Position = UDim2.new(1, -25, 0, 0)
+					addTabBtn.Size = UDim2.new(0, 28, 0, 22)
+					addTabBtn.Position = UDim2.new(1, -28, 0, 0)
 					addTabBtn.Text = "+"
 					addTabBtn.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
 					addTabBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -12223,14 +13171,31 @@ return search]==]
 						end
 					end
 
-					local function createTab(initialText, tabName, filePath)
+					local function createTab(initialText, tabName, filePath, tabKey)
 						if not tabName then
 							tabName = "Tab " .. tostring(getAvailableTabNumber())
+						end
+						local stableKey = tabKey or filePath
+						if stableKey then
+							for _, existing in ipairs(openedTabs) do
+								if existing.Key == stableKey then
+									if initialText ~= nil then existing.CodeFrame:SetText(initialText) end
+									existing.Name = tabName
+									existing.FilePath = filePath or existing.FilePath
+									if existing.TitleLabel then existing.TitleLabel.Text = tabName end
+									if activeTab then activeTab.CodeFrame.Frame.Visible = false; activeTab.Button.BackgroundColor3 = Color3.new(0.1, 0.1, 0.1) end
+									activeTab = existing
+									existing.CodeFrame.Frame.Visible = true
+									existing.Button.BackgroundColor3 = Color3.new(0.3, 0.3, 0.3)
+									return existing
+								end
+							end
 						end
 
 						local tabObj = {
 							Name = tabName,
-							FilePath = filePath
+							FilePath = filePath,
+							Key = stableKey
 						}
 						table.insert(openedTabs, tabObj)
 
@@ -12257,8 +13222,8 @@ return search]==]
 						closeBtn.TextColor3 = Color3.new(1, 0, 0)
 
 						local cf = Lib.CodeFrame.new()
-						cf.Frame.Position = UDim2.new(0, 0, 0, 20)
-						cf.Frame.Size = UDim2.new(1, 0, 1, -40)
+						cf.Frame.Position = UDim2.new(0, 0, 0, 22)
+						cf.Frame.Size = UDim2.new(1, 0, 1, -46)
 						cf.Frame.Parent = window.GuiElems.Content
 						cf.Frame.Visible = false
 
@@ -12266,8 +13231,8 @@ return search]==]
 						tabObj.TitleLabel = titleLabel
 						tabObj.CodeFrame = cf
 
-						if initialText then 
-							cf:SetText(initialText) 
+						if initialText ~= nil then
+							cf:SetText(initialText)
 						end
 
 						btn.MouseButton1Click:Connect(function()
@@ -12332,43 +13297,82 @@ return search]==]
 						createTab()
 					end)
 
-					local saveBtn = Instance.new("TextButton", window.GuiElems.Content)
-					saveBtn.BackgroundTransparency = 1
-					saveBtn.Size = UDim2.new(0.25, 0, 0, 20)
-					saveBtn.Position = UDim2.new(0, 0, 1, -20)
-					saveBtn.Text = "Save"
-					saveBtn.TextColor3 = Color3.new(1, 1, 1)
+					local function makeToolbarButton(name, text, index)
+						local button = Instance.new("TextButton", window.GuiElems.Content)
+						button.Name = name
+						button.BackgroundColor3 = Color3.fromRGB(55, 59, 66)
+						button.BackgroundTransparency = 0.12
+						button.BorderSizePixel = 0
+						button.Size = UDim2.new(1 / 6, 0, 0, 22)
+						button.Position = UDim2.new((index - 1) / 6, 0, 1, -22)
+						button.Font = Enum.Font.GothamBold
+						button.TextSize = 10
+						button.Text = text
+						button.TextColor3 = Color3.fromRGB(245, 248, 252)
+						button.AutoButtonColor = true
+						button.ZIndex = 12
+						return button
+					end
+
+					local copyBtn = makeToolbarButton("CopyButton", "COPY", 1)
+					local pasteBtn = makeToolbarButton("PasteButton", "PASTE", 2)
+					local saveBtn = makeToolbarButton("SaveButton", "SAVE", 3)
+					local openBtn = makeToolbarButton("OpenButton", "OPEN", 4)
+					local clearBtn = makeToolbarButton("ClearButton", "CLEAR", 5)
+					local executeBtn = makeToolbarButton("ExecuteButton", "EXECUTE", 6)
+
+					local function getActiveSource()
+						if not activeTab then return "" end
+						return activeTab.CodeFrame:GetText()
+					end
+
+					copyBtn.MouseButton1Click:Connect(function()
+						if not activeTab then return end
+						local selected = activeTab.CodeFrame:GetSelectionText()
+						local textToCopy = (selected ~= "" and selected) or getActiveSource()
+						if type(env.setclipboard) == "function" then
+							local okCopy = pcall(env.setclipboard, textToCopy)
+							if not okCopy then warn("[ALDYBEEE DEX] Clipboard copy gagal.") end
+						else
+							warn("[ALDYBEEE DEX] Executor tidak menyediakan setclipboard.")
+						end
+					end)
+
+					local clipboardGetter = env.getclipboard or env.fromclipboard or getclipboard or fromclipboard or get_clipboard
+					pasteBtn.MouseButton1Click:Connect(function()
+						if not activeTab then return end
+						if type(clipboardGetter) ~= "function" then
+							warn("[ALDYBEEE DEX] Executor tidak menyediakan getclipboard; paste dari clipboard eksternal tidak tersedia.")
+							return
+						end
+						local okPaste, clipboardText = pcall(clipboardGetter)
+						if okPaste and type(clipboardText) == "string" then
+							activeTab.CodeFrame:AppendText(clipboardText)
+						else
+							warn("[ALDYBEEE DEX] Isi clipboard tidak dapat dibaca.")
+						end
+					end)
 
 					saveBtn.MouseButton1Click:Connect(function()
-						if activeTab then
-							local source = activeTab.CodeFrame:GetText()
-							if activeTab.FilePath then
-								if env.writefile then
-									env.writefile(activeTab.FilePath, source)
-								end
-							else
-								if env.writefile then
-									local filename = "dex/saved/Notepad_" .. os.date("%Y%m%d_%H%M%S") .. ".lua"
-									env.writefile(filename, source)
+						if not activeTab then return end
+						local source = getActiveSource()
+						if activeTab.FilePath then
+							if env.writefile then pcall(env.writefile, activeTab.FilePath, source) end
+						else
+							if env.writefile then
+								local filename = "dex/saved/Notepad_" .. os.date("%Y%m%d_%H%M%S") .. ".lua"
+								local okSave, saveErr = pcall(env.writefile, filename, source)
+								if okSave then
 									activeTab.FilePath = filename
 									local shortName = filename:match("([^/]+)$") or filename
 									activeTab.Name = shortName
-									if activeTab.TitleLabel then
-										activeTab.TitleLabel.Text = shortName
-									else
-										activeTab.Button.Text = shortName
-									end
+									if activeTab.TitleLabel then activeTab.TitleLabel.Text = shortName end
+								else
+									warn("[ALDYBEEE DEX] Save gagal: " .. tostring(saveErr))
 								end
 							end
 						end
 					end)
-
-					local openBtn = Instance.new("TextButton", window.GuiElems.Content)
-					openBtn.BackgroundTransparency = 1
-					openBtn.Size = UDim2.new(0.25, 0, 0, 20)
-					openBtn.Position = UDim2.new(0.25, 0, 1, -20)
-					openBtn.Text = "Open"
-					openBtn.TextColor3 = Color3.new(1, 1, 1)
 
 					local fileMenu = Instance.new("ScrollingFrame", window.GuiElems.Content)
 					fileMenu.Size = UDim2.new(0.5, 0, 0.5, 0)
@@ -12377,7 +13381,7 @@ return search]==]
 					fileMenu.BorderSizePixel = 1
 					fileMenu.BorderColor3 = Color3.fromRGB(60, 60, 60)
 					fileMenu.Visible = false
-					fileMenu.ZIndex = 10
+					fileMenu.ZIndex = 20
 
 					local uiListLayout = Instance.new("UIListLayout", fileMenu)
 					uiListLayout.SortOrder = Enum.SortOrder.LayoutOrder
@@ -12385,78 +13389,80 @@ return search]==]
 					openBtn.MouseButton1Click:Connect(function()
 						fileMenu.Visible = not fileMenu.Visible
 						if not fileMenu.Visible then return end
-
 						for _, child in pairs(fileMenu:GetChildren()) do
-							if child:IsA("TextButton") then 
-								child:Destroy() 
-							end
+							if child:IsA("TextButton") then child:Destroy() end
 						end
-
 						if env.listfiles then
-							local files = env.listfiles("dex/saved") or {}
-							for _, filePath in pairs(files) do
-								local fileName = filePath:match("([^/]+)$") or filePath
-
-								local fileItem = Instance.new("TextButton", fileMenu)
-								fileItem.Size = UDim2.new(1, 0, 0, 25)
-								fileItem.Text = " " .. fileName
-								fileItem.TextXAlignment = Enum.TextXAlignment.Left
-								fileItem.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
-								fileItem.TextColor3 = Color3.new(1, 1, 1)
-								fileItem.ZIndex = 11
-
-								fileItem.MouseButton1Click:Connect(function()
-									fileMenu.Visible = false
-									if env.readfile then
-										local content = env.readfile(filePath)
-										createTab(content, fileName, filePath)
-									end
-								end)
+							local okFiles, files = pcall(env.listfiles, "dex/saved")
+							if okFiles and type(files) == "table" then
+								for _, filePath in pairs(files) do
+									local fileName = filePath:match("([^/]+)$") or filePath
+									local fileItem = Instance.new("TextButton", fileMenu)
+									fileItem.Size = UDim2.new(1, 0, 0, 25)
+									fileItem.Text = " " .. fileName
+									fileItem.TextXAlignment = Enum.TextXAlignment.Left
+									fileItem.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+									fileItem.TextColor3 = Color3.new(1, 1, 1)
+									fileItem.ZIndex = 21
+									fileItem.MouseButton1Click:Connect(function()
+										fileMenu.Visible = false
+										if env.readfile then
+											local okRead, content = pcall(env.readfile, filePath)
+											if okRead and type(content) == "string" then createTab(content, fileName, filePath, filePath) end
+										end
+									end)
+								end
 							end
-						else
-							warn("Executor does not support listfiles")
 						end
 					end)
-
-					local clearBtn = Instance.new("TextButton", window.GuiElems.Content)
-					clearBtn.BackgroundTransparency = 1
-					clearBtn.Size = UDim2.new(0.25, 0, 0, 20)
-					clearBtn.Position = UDim2.new(0.50, 0, 1, -20)
-					clearBtn.Text = "Clear"
-					clearBtn.TextColor3 = Color3.new(1, 1, 1)
 
 					clearBtn.MouseButton1Click:Connect(function()
-						if activeTab then
-							activeTab.CodeFrame:SetText("")
-						end
+						if activeTab then activeTab.CodeFrame:SetText("") end
 					end)
-
-					local executeBtn = Instance.new("TextButton", window.GuiElems.Content)
-					executeBtn.BackgroundTransparency = 1
-					executeBtn.Size = UDim2.new(0.25, 0, 0, 20)
-					executeBtn.Position = UDim2.new(0.75, 0, 1, -20)
-					executeBtn.Text = "Execute"
-					executeBtn.TextColor3 = Color3.new(1, 1, 1)
 
 					executeBtn.MouseButton1Click:Connect(function()
 						if activeTab then
-							local source = activeTab.CodeFrame:GetText()
+							local source = getActiveSource()
 							local func, err = loadstring(source)
-							if func then
-								task.spawn(func)
-							else
-								warn("Compile Error: " .. tostring(err))
-							end
+							if func then task.spawn(func) else warn("Compile Error: " .. tostring(err)) end
 						end
 					end)
 
-					Notepad.OpenInTab = function(code, name, filePath)
-						if not Notepad.Window:IsContentVisible() then
-							Notepad.Window:Show()
+					Notepad.OpenInTab = function(code, name, filePath, tabKey)
+						if type(code) ~= "string" then code = tostring(code or "") end
+						local notepadWindow = Notepad.Window
+						if not notepadWindow then
+							warn("[ALDYBEEE DEX] Notepad window belum dibuat.")
+							return nil
 						end
-						Notepad.Window:Focus()
-						createTab(code, name, filePath)
-					end	
+
+						-- First repair the existing SurfaceRoot in CoreGui without showing it.
+						-- Create/update the source tab before revealing the window so it never
+						-- flashes as an empty editor while a script is being opened.
+						if notepadWindow.Gui and Main and Main.SecureGui then
+							Main.SecureGui(notepadWindow.Gui, false)
+						end
+
+						local stableKey = tabKey or filePath or name
+						local openedTab = createTab(code, name, filePath, stableKey)
+						if not openedTab then
+							warn("[ALDYBEEE DEX] Source sudah diterima, tetapi tab Notepad gagal dibuat.")
+							return nil
+						end
+
+						notepadWindow:SetResizable(true)
+						notepadWindow:SetResizableInternal(true)
+						notepadWindow:Show()
+						notepadWindow:Focus()
+
+						-- ShowGui normally does this during Show/Focus; keep an explicit
+						-- final reveal for the case where the window was already marked open
+						-- while its CoreGui root had been hidden by an older DEX session.
+						if notepadWindow.Gui and Main and Main.SecureGui then
+							Main.SecureGui(notepadWindow.Gui, true)
+						end
+						return openedTab
+					end
 				end
 
 				return Notepad
@@ -12515,6 +13521,30 @@ return search]==]
 				local setAttribute = game.SetAttribute
 
 				Properties.GuiElems = {}
+
+				local function setPropertiesScrollCornerVisible(visible)
+					local window = Properties.Window
+					local content = window and window.GuiElems and window.GuiElems.Content
+					if not content or not content.Parent then return end
+					local corner = Properties.GuiElems.ScrollCorner
+					if not corner or not corner.Parent or corner.Parent ~= content then
+						corner = content:FindFirstChild("ScrollCorner")
+					end
+					if not corner then
+						corner = Instance.new("Frame")
+						corner.Name = "ScrollCorner"
+						corner.BackgroundColor3 = Settings.Theme.Main1
+						corner.BorderSizePixel = 0
+						corner.Position = UDim2.new(1, -16, 1, -16)
+						corner.Size = UDim2.fromOffset(16, 16)
+						corner.Active = false
+						corner.Selectable = false
+						corner.ZIndex = math.max(content.ZIndex or 1, 1) + 2
+						corner.Parent = content
+					end
+					Properties.GuiElems.ScrollCorner = corner
+					corner.Visible = visible == true
+				end
 				Properties.Index = 0
 				Properties.ViewWidth = 0
 				Properties.MinInputWidth = 100
@@ -13011,11 +14041,11 @@ return search]==]
 						if scrollV.Gui.Visible and scrollH.Gui.Visible then
 							scrollV.Gui.Size = UDim2.new(0,16,1,-39)
 							scrollH.Gui.Size = UDim2.new(1,-16,0,16)
-							Properties.Window.GuiElems.Content.ScrollCorner.Visible = true
+							setPropertiesScrollCornerVisible(true)
 						else
 							scrollV.Gui.Size = UDim2.new(0,16,1,-23)
 							scrollH.Gui.Size = UDim2.new(1,0,0,16)
-							Properties.Window.GuiElems.Content.ScrollCorner.Visible = false
+							setPropertiesScrollCornerVisible(false)
 						end
 
 						Properties.Index = scrollV.Index
@@ -13354,7 +14384,7 @@ return search]==]
 							local sound = Properties.PreviewSound
 							if not sound or sound.TimeLength == 0 then return end
 
-							local inputX = (input.UserInputType == Enum.UserInputType.Touch) and input.Position.X or input.Position.X
+							local inputX = (input.UserInputType == Enum.UserInputType.Touch) and sxGetSurfacePointerPosition(input).X or sxGetSurfacePointerPosition(input).X
 							local timeLineSize = timeLine.AbsoluteSize
 							local relaX = inputX - timeLine.AbsolutePosition.X
 
@@ -13621,7 +14651,7 @@ return search]==]
 					local editor = Properties.BrickColorEditor
 					if not editor then
 						editor = Lib.BrickColorPicker.new()
-						editor.Gui.DisplayOrder = Main.DisplayOrders.Menu
+						sxSetSurfaceRootDisplayOrder(editor.Gui, Main.DisplayOrders.Menu)
 						editor.ReverseYOffset = 22
 
 						editor.OnSelect:Connect(function(col)
@@ -14414,6 +15444,7 @@ return search]==]
 
 					Properties.GuiElems.ToolBar = toolBar
 					Properties.GuiElems.PropsFrame = propsFrame
+					Properties.GuiElems.ScrollCorner = guiItems.ScrollCorner
 
 					Properties.InitEntryStuff()
 
@@ -14784,14 +15815,14 @@ return search]==]
 		end,
 		["ScriptViewer"] = function()
 --[[
-	Script Viewer App Module
+	Notepad Source Bridge
 	
-	A script viewer that is basically a notepad
+	Legacy source actions route into the resizable Notepad editor
 ]]
 
 			-- Common Locals
 			local Main,Lib,Apps,Settings -- Main Containers
-			local Explorer, Properties, ScriptViewer, Notebook -- Major Apps
+			local Explorer, Properties, ScriptViewer, Notebook, Notepad -- Major Apps
 			local API,RMD,env,service,plr,create,createSimple -- Main Locals
 
 			local function initDeps(data)
@@ -14814,6 +15845,7 @@ return search]==]
 				Properties = Apps.Properties
 				ScriptViewer = Apps.ScriptViewer
 				Notebook = Apps.Notebook
+				Notepad = Apps.Notepad
 			end
 
 			local function main()
@@ -14821,187 +15853,75 @@ return search]==]
 				local window, codeFrame
 				local PreviousScr = nil
 
-				ScriptViewer.ViewScript = function(scr)
-					local success, source, time = pcall(env.decompile or function() end, scr)
-					if not success or not source then source, PreviousScr = "-- DEX - Source failed to decompile", nil else PreviousScr = scr end
-					if time then source = "-- Decompiler in: " .. tostring(time) .. "s\n" .. source end
-					codeFrame:SetText(source:gsub("\0", "\\0"))
-					window:Show()
+				-- ==================== [ALDY SECTOR X - DEX SCRIPT VIEWER SOURCE PIPELINE] ====================
+				local function setViewerText(title, source, tabKey)
+					if type(source) ~= "string" then source = tostring(source or "") end
+					if not Notepad or type(Notepad.OpenInTab) ~= "function" then
+						warn("[ALDYBEEE DEX] Notepad belum siap menerima source.")
+						return false
+					end
+					local safeTitle = tostring(title or "Script")
+					return Notepad.OpenInTab(source:gsub("\0", "\\0"), safeTitle, nil, tabKey or ("text:" .. safeTitle)) ~= nil
 				end
+
+				ScriptViewer.ShowText = function(title, source)
+					PreviousScr = nil
+					return setViewerText(title or "Notepad", source or "")
+				end
+
+				ScriptViewer.ViewScript = function(scr)
+					if not scr or not scr:IsA("LuaSourceContainer") then
+						return ScriptViewer.ShowText("Notepad", "-- Pilih Script, LocalScript, atau ModuleScript di Explorer untuk melihat source.")
+					end
+
+					local source, elapsed, failure
+					local decompiler = env and (env.decompile or env.decompile_script)
+					if type(decompiler) == "function" then
+						local okDec, decSource, decTime = pcall(decompiler, scr)
+						if okDec and type(decSource) == "string" and decSource ~= "" then
+							source, elapsed = decSource, decTime
+						else
+							failure = decSource
+						end
+					end
+
+					if not source then
+						local okSource, directSource = pcall(function() return scr.Source end)
+						if okSource and type(directSource) == "string" and directSource ~= "" then
+							source = directSource
+						end
+					end
+
+					if not source then
+						PreviousScr = nil
+						source = "-- Source belum dapat dibaca untuk: " .. tostring(scr:GetFullName())
+							.. "\n-- Pastikan environment DEX menyediakan decompiler atau akses Source."
+						if failure ~= nil then source ..= "\n-- Detail: " .. tostring(failure) end
+					else
+						PreviousScr = scr
+					end
+					if elapsed then source = "-- Decompiler in: " .. tostring(elapsed) .. "s\n" .. source end
+					return setViewerText(tostring(scr.Name) .. ".lua", source, scr:GetFullName())
+				end
+				-- ================================================================================
 
 				ScriptViewer.DisassembleScript = function(scr)
-					local success, source = pcall(env.disassemble or function() end, scr)
-					if not success or not source then 
+					local success, source = pcall(env.disassemble or function() return nil end, scr)
+					if not success or type(source) ~= "string" then
 						source = "-- DEX - Source failed to disassemble\n-- " .. tostring(source)
-						PreviousScr = nil 
-					else 
-						PreviousScr = scr 
+						PreviousScr = nil
+					else
+						PreviousScr = scr
 					end
-					codeFrame:SetText(source:gsub("\0", "\\0"))
-					window:Show()
+					return setViewerText(tostring(scr and scr.Name or "Disassembled") .. "_disassembled.lua", source, scr and (scr:GetFullName() .. ":disassembled") or nil)
 				end
 
+				-- Compatibility API only. The old standalone ScriptViewer window is disabled.
 				ScriptViewer.Init = function()
-					window = Lib.Window.new()
-					window:SetTitle("Scriptviewer")
-					window:Resize(500, 400)
-					ScriptViewer.Window = window
-
-					codeFrame = Lib.CodeFrame.new()
-					codeFrame.Frame.Position = UDim2.new(0,0,0,20)
-					codeFrame.Frame.Size = UDim2.new(1,0,1,-20)
-					codeFrame.Frame.Parent = window.GuiElems.Content
-
-					local copyBtn = Instance.new("TextButton", window.GuiElems.Content)
-					copyBtn.BackgroundTransparency = 1
-					copyBtn.Size = UDim2.new(0.25, 0, 0, 20)
-					copyBtn.Position = UDim2.new(0, 0, 0, 0)
-					copyBtn.Text = "Copy"
-					copyBtn.TextColor3 = Color3.new(1, 1, 1)
-
-					copyBtn.MouseButton1Click:Connect(function()
-						if env.setclipboard then
-							env.setclipboard(codeFrame:GetText())
-						end
-					end)
-
-					local saveBtn = Instance.new("TextButton", window.GuiElems.Content)
-					saveBtn.BackgroundTransparency = 1
-					saveBtn.Size = UDim2.new(0.25, 0, 0, 20)
-					saveBtn.Position = UDim2.new(0.25, 0, 0, 0)
-					saveBtn.Text = "Save"
-					saveBtn.TextColor3 = Color3.new(1, 1, 1)
-
-					saveBtn.MouseButton1Click:Connect(function()
-						if env.writefile then
-							local scriptName = PreviousScr and PreviousScr.Name or "Decompiled"
-							local filename = "dex/saved/" .. scriptName .. "_" .. os.date("%H%M%S") .. ".lua"
-							env.writefile(filename, codeFrame:GetText())
-						end
-					end)
-
-					local dumpBtn = Instance.new("TextButton", window.GuiElems.Content)
-					dumpBtn.BackgroundTransparency = 1
-					dumpBtn.Size = UDim2.new(0.25, 0, 0, 20)
-					dumpBtn.Position = UDim2.new(0.50, 0, 0, 0)
-					dumpBtn.Text = "Dump Functions"
-					dumpBtn.TextColor3 = Color3.new(1, 1, 1)
-
-					dumpBtn.MouseButton1Click:Connect(function()
-						if PreviousScr ~= nil then
-							pcall(function()
-								local getgc = env.getgc
-								local getupvalues = env.getupvalues
-								local getconstants = env.getconstants
-								local getinfo = env.getinfo
-
-								local original_header = ("\n-- // Script Path: %s\n\n--[["):format(PreviousScr:GetFullName())
-								local dump_buffer = {}
-								local functions, function_count, data_base = {}, 0, {}
-
-								function functions:add_to_dump(str, indentation, new_line)
-									if new_line == nil then new_line = true end
-									table.insert(dump_buffer, ("%s%s%s"):format(string.rep("\t\t", indentation), tostring(str), new_line and "\n" or ""))
-								end
-
-								function functions:get_function_name(func)
-									local n = getinfo(func).name
-									return (n and n ~= "") and n or "Unknown Name"
-								end
-
-								function functions:dump_table(input, indent, index)
-									local indent = indent < 0 and 0 or indent
-									functions:add_to_dump(("%s [%s] = %s"):format(tostring(index), typeof(input), tostring(input)), indent - 1)
-									local count = 0
-									for index, value in pairs(input) do
-										count = count + 1
-										if type(value) == "function" then
-											functions:add_to_dump(("%d [function] = %s"):format(count, functions:get_function_name(value)), indent)
-										elseif type(value) == "table" then
-											if not data_base[value] then
-												data_base[value] = true
-												functions:add_to_dump(("%d [table]:"):format(count), indent)
-												functions:dump_table(value, indent + 1, index)
-											else
-												functions:add_to_dump(("%d [table] (Recursive table detected)"):format(count), indent)
-											end
-										else
-											functions:add_to_dump(("%d [%s] = %s"):format(count, typeof(value), tostring(value)), indent)
-										end
-									end
-								end
-
-								function functions:dump_function(input, indent)
-									local func_name = functions:get_function_name(input)
-									functions:add_to_dump(("\nFunction Dump: %s"):format(func_name), indent)
-
-									functions:add_to_dump(("\nFunction Upvalues: %s"):format(func_name), indent)
-									for index, upvalue in pairs(getupvalues(input)) do
-										if type(upvalue) == "function" then
-											functions:add_to_dump(("%d [function] = %s"):format(index, functions:get_function_name(upvalue)), indent + 1)
-										elseif type(upvalue) == "table" then
-											if not data_base[upvalue] then
-												data_base[upvalue] = true
-												functions:add_to_dump(("%d [table]:"):format(index), indent + 1)
-												functions:dump_table(upvalue, indent + 2, index)
-											else
-												functions:add_to_dump(("%d [table] (Recursive table detected)"):format(index), indent + 1)
-											end
-										else
-											functions:add_to_dump(("%d [%s] = %s"):format(index, typeof(upvalue), tostring(upvalue)), indent + 1)
-										end
-									end
-
-									functions:add_to_dump(("\nFunction Constants: %s"):format(func_name), indent)
-									for index, constant in pairs(getconstants(input)) do
-										if type(constant) == "function" then
-											functions:add_to_dump(("%d [function] = %s"):format(index, functions:get_function_name(constant)), indent + 1)
-										elseif type(constant) == "table" then
-											if not data_base[constant] then
-												data_base[constant] = true
-												functions:add_to_dump(("%d [table]:"):format(index), indent + 1)
-												functions:dump_table(constant, indent + 2, index)
-											else
-												functions:add_to_dump(("%d [table] (Recursive table detected)"):format(index), indent + 1)
-											end
-										else
-											functions:add_to_dump(("%d [%s] = %s"):format(index, typeof(constant), tostring(constant)), indent + 1)
-										end
-									end
-								end
-
-								for _, _function in pairs(getgc()) do
-									if typeof(_function) == "function" and getfenv(_function).script and getfenv(_function).script == PreviousScr then
-										functions:dump_function(_function, 0)
-										functions:add_to_dump("\n" .. ("="):rep(100), 0, false)
-									end
-								end
-
-								local source = codeFrame:GetText()
-								if #dump_buffer > 0 then 
-									source = source .. original_header .. table.concat(dump_buffer) .. "]]" 
-								end
-								codeFrame:SetText(source)
-							end)
-						end
-					end)
-
-					local toNotepadBtn = Instance.new("TextButton", window.GuiElems.Content)
-					toNotepadBtn.BackgroundTransparency = 1
-					toNotepadBtn.Size = UDim2.new(0.25, 0, 0, 20)
-					toNotepadBtn.Position = UDim2.new(0.75, 0, 0, 0)
-					toNotepadBtn.Text = "To Notepad"
-					toNotepadBtn.TextColor3 = Color3.new(1, 1, 1)
-
-					toNotepadBtn.MouseButton1Click:Connect(function()
-						local source = codeFrame:GetText()
-						local scriptName = PreviousScr and PreviousScr.Name or "Decompiled"
-
-						if Apps.Notepad and Apps.Notepad.OpenInTab then
-							Apps.Notepad.OpenInTab(source, scriptName .. ".lua", nil)
-						end
-					end)
+					ScriptViewer.Window = nil
+					return true
 				end
+
 
 				return ScriptViewer
 			end
@@ -15569,15 +16489,16 @@ return search]==]
 
 	local create = function(data)
 		local insts = {}
-		for i,v in pairs(data) do insts[v[1]] = Instance.new(v[2]) end
+		for i,v in pairs(data) do
+			local props = v[3] or {}
+			insts[v[1]] = sxCreateUiInstance(v[2], props.Name, props.DisplayOrder)
+		end
 
 		for _,v in pairs(data) do
 			for prop,val in pairs(v[3]) do
-				if type(val) == "table" then
-					insts[v[1]][prop] = insts[val[1]]
-				else
-					insts[v[1]][prop] = val
-				end
+				local assignedValue = val
+				if type(val) == "table" then assignedValue = insts[val[1]] end
+				sxApplySurfaceRootProperty(insts[v[1]], prop, assignedValue)
 			end
 		end
 
@@ -15585,9 +16506,9 @@ return search]==]
 	end
 
 	local createSimple = function(class,props)
-		local inst = Instance.new(class)
+		local inst = sxCreateUiInstance(class, props and props.Name, props and props.DisplayOrder)
 		for i,v in next,props do
-			inst[i] = v
+			sxApplySurfaceRootProperty(inst, i, v)
 		end
 		return inst
 	end
@@ -15599,7 +16520,8 @@ return search]==]
 		Main.Elevated = false
 		Main.MissingEnv = {}
 		Main.Version = "5.0.2"
-		Main.Mouse = plr:GetMouse()
+		Main.NativeMouse = plr:GetMouse()
+		Main.Mouse = sxCreateSurfaceMouseProxy(Main.NativeMouse)
 		Main.AppControls = {}
 		Main.Apps = Apps
 		Main.MenuApps = {}
@@ -15617,43 +16539,150 @@ return search]==]
 		Main.Plugins = {}
 
 		Main.GetSecureContainer = function()
-			if env.gethui then
-				if type(env.gethui) == "function" then
-					return env.gethui()
-				else
-					return env.gethui
-				end
-			elseif env.protectgui or Main.Elevated then
-				return service.CoreGui
-			else
-				return service.Players.LocalPlayer:WaitForChild("PlayerGui")
-			end
+			return getCoreGuiContainer()
 		end
 
-		Main.SecureGui = function(gui)
-			--warn("Secured: "..gui.Name)
-			gui.Name = service.HttpService:GenerateGUID(false)
+		Main.SecureGui = function(gui, showRoot)
+			if not gui or not sxIsSurfaceRoot(gui) then
+				warn("[ALDYBEEE DEX] SecureGui menerima root yang tidak valid.")
+				return nil
+			end
+
+			local record = findSurfaceRootRecord(gui)
+			local knownSurface = record and record.surface or (gui.Parent and gui.Parent:IsA("SurfaceGui") and gui.Parent or nil)
+			local sxLogicalGuiName = gui:GetAttribute("SX_LogicalGuiName")
+				or (knownSurface and knownSurface:GetAttribute("SX_LogicalGuiName"))
+				or gui.Name
+			gui:SetAttribute("SX_LogicalGuiName", sxLogicalGuiName)
+			gui:SetAttribute("SX_DexOwnedRoot", true)
+			if knownSurface then
+				knownSurface:SetAttribute("SX_LogicalGuiName", sxLogicalGuiName)
+				knownSurface:SetAttribute("SX_DexOwnedRoot", true)
+			end
+
+			if not gui:GetAttribute("SX_DexSecureNameApplied") then
+				gui.Name = service.HttpService:GenerateGUID(false)
+				gui:SetAttribute("SX_DexSecureNameApplied", true)
+			end
 
 			if type(_G.ALDYBEEE_DEX_GUI) ~= "table" then _G.ALDYBEEE_DEX_GUI = {} end
-			table.insert(_G.ALDYBEEE_DEX_GUI, gui)
-
-			-- service already using cloneref
-			if env.gethui then
-				if type(env.gethui) == "function" then
-					gui.Parent = env.gethui()
-				else
-					gui.Parent = env.gethui
-				end
-			elseif env.protectgui then
-				env.protectgui(gui)
-				gui.Parent = service.CoreGui
-			else
-				if Main.Elevated then
-					gui.Parent = service.CoreGui
-				else
-					gui.Parent = service.Players.LocalPlayer:WaitForChild("PlayerGui")
-				end
+			if not table.find(_G.ALDYBEEE_DEX_GUI, gui) then
+				table.insert(_G.ALDYBEEE_DEX_GUI, gui)
 			end
+
+			local parentOk, parentErr = parentSurfaceRootToCoreGui(gui)
+			if not parentOk then
+				warn("[ALDYBEEE DEX] Gagal memulihkan SurfaceRoot ke CoreGui: " .. tostring(parentErr))
+				return nil
+			end
+			local recoveredRecord = findSurfaceRootRecord(gui)
+			local recoveredSurface = recoveredRecord and recoveredRecord.surface or knownSurface
+			if recoveredSurface then
+				pcall(function()
+					recoveredSurface:SetAttribute("SX_DexOwnedRoot", true)
+					recoveredSurface.Adornee = sxEnsureSurfaceAdornee()
+					recoveredSurface.Face = Enum.NormalId.Back
+					recoveredSurface.AlwaysOnTop = true
+					recoveredSurface.LightInfluence = 0
+					recoveredSurface.Active = true -- Keep DEX Explorer/Properties ClickSystem controls responsive.
+				end)
+			end
+			local protect = env.protectgui or rawget(_G, "protect_gui") or rawget(_G, "protectgui")
+			if type(protect) == "function" and recoveredSurface then
+				pcall(protect, recoveredSurface)
+			end
+			-- Intro progress is internal bookkeeping only; never display its old
+			-- empty black rectangle. A normal SecureGui call is also used by
+			-- Lib.ShowGui, so it reveals the root by default. Pass showRoot=false
+			-- when only repairing/reparenting a root and preserving its visibility.
+			if sxLogicalGuiName == "Intro" then
+				gui.Visible = false
+			elseif showRoot ~= false then
+				gui.Visible = true
+			end
+
+			-- ==================== [ALDY SECTOR X - DEX SURFACE ROOT / MENU BACKGROUND] ====================
+			-- DEX content is hosted in a Frame within a CoreGui SurfaceGui layer.
+			-- Existing menu hierarchy and screen-space positions are preserved.
+			task.defer(function()
+				if not gui or not gui.Parent or not sxIsSurfaceRoot(gui) then return end
+				local panel, menuKey
+				if sxLogicalGuiName == "Window" then
+					panel = gui:FindFirstChild("Main")
+					menuKey = "Dex_Window"
+					if not panel or not panel:FindFirstChild("TopBar") or not panel:FindFirstChild("Content") then return end
+				elseif sxLogicalGuiName == "Context" then
+					panel = gui:FindFirstChild("Main")
+					menuKey = "Dex_Context"
+				elseif sxLogicalGuiName == "BrickColor" then
+					panel = gui:FindFirstChild("Frame")
+					menuKey = "Dex_BrickColor"
+				else
+					return
+				end
+				if not panel or not panel:IsA("GuiObject") or not panel.Parent then return end
+
+				-- Clean up a DEX 3D surface left by an older Sector X build, if present.
+				local oldDex3D = SXState.card3DTiltStates and SXState.card3DTiltStates[panel]
+				if oldDex3D and type(oldDex3D.cleanup) == "function" then
+					pcall(oldDex3D.cleanup)
+				end
+
+				panel.ClipsDescendants = true
+				panel.BorderSizePixel = 0
+				if type(attachMenuBg) == "function" then
+					local okBg, bgImage = pcall(attachMenuBg, panel, menuKey, true)
+					if okBg and bgImage and bgImage:IsA("ImageLabel") then
+						bgImage.Name = "SX_MenuBgImage"
+						bgImage.Active = false
+						bgImage.Selectable = false
+						bgImage.ZIndex = math.max(panel.ZIndex, 1)
+						bgImage.ImageTransparency = SX_MENU_BG_CONFIG.IMAGE_TRANSPARENCY
+						bgImage.ScaleType = SX_MENU_BG_CONFIG.IMAGE_SCALE_TYPE
+
+						-- Put the image behind existing content without changing the
+						-- relative order of DEX controls: shift each current ZIndex by one.
+						if not panel:GetAttribute("SX_DexBgContentRaised") then
+							for _, descendant in ipairs(panel:GetDescendants()) do
+								if descendant:IsA("GuiObject") and descendant ~= bgImage then
+									descendant.ZIndex = math.min(descendant.ZIndex + 1, 1000)
+									descendant:SetAttribute("SX_DexBgZAdjusted", true)
+									if descendant:IsA("Frame") or descendant:IsA("ScrollingFrame") then
+										if descendant.BackgroundTransparency < 0.995 then
+											descendant.BackgroundTransparency = math.max(descendant.BackgroundTransparency, 0.42)
+										end
+										if descendant:IsA("ScrollingFrame") then descendant.ClipsDescendants = true end
+									end
+								end
+							end
+							panel:SetAttribute("SX_DexBgContentRaised", true)
+						end
+
+						-- DEX creates some rows lazily; keep later rows above the image too.
+						if not panel:GetAttribute("SX_DexBgDescendantBound") then
+							panel:SetAttribute("SX_DexBgDescendantBound", true)
+							local addedConnection = panel.DescendantAdded:Connect(function(descendant)
+								task.defer(function()
+									if not descendant.Parent or not descendant:IsA("GuiObject") or descendant == bgImage then return end
+									if not descendant:GetAttribute("SX_DexBgZAdjusted") then
+										descendant.ZIndex = math.min(descendant.ZIndex + 1, 1000)
+										descendant:SetAttribute("SX_DexBgZAdjusted", true)
+									end
+									if descendant:IsA("Frame") or descendant:IsA("ScrollingFrame") then
+										if descendant.BackgroundTransparency < 0.995 then
+											descendant.BackgroundTransparency = math.max(descendant.BackgroundTransparency, 0.42)
+										end
+										if descendant:IsA("ScrollingFrame") then descendant.ClipsDescendants = true end
+									end
+								end)
+							end)
+							gui.Destroying:Connect(function()
+								if addedConnection.Connected then addedConnection:Disconnect() end
+							end)
+						end
+					end
+				end
+			end)
 		end
 
 		Main.GetInitDeps = function()
@@ -15907,6 +16936,7 @@ return search]==]
 			env.protectgui = protectgui or protect_gui or (syn and syn.protect_gui)
 			env.gethui = gethui or gethui() or get_hidden_gui
 			env.setclipboard = setclipboard or toclipboard or set_clipboard or (Clipboard and Clipboard.set)
+			env.getclipboard = getclipboard or fromclipboard or get_clipboard or (Clipboard and Clipboard.get)
 			env.getnilinstances = getnilinstances or get_nil_instances
 			env.getloadedmodules = getloadedmodules
 
@@ -15929,7 +16959,7 @@ return search]==]
 
 			env.executor = Main.Executor
 
-			Main.GuiHolder = Main.Elevated and service.CoreGui or plr:FindFirstChildWhichIsA("PlayerGui")
+			Main.GuiHolder = Main.GetSecureContainer()
 
 			setmetatable(env, nil)
 		end
@@ -16311,164 +17341,25 @@ return search]==]
 		Main.ShowGui = Main.SecureGui
 
 		Main.CreateIntro = function(initStatus)
-			local gui = create({
-				{1,"ScreenGui",{Name="Intro",}},
-				{2,"Frame",{Active=true,BackgroundColor3=Settings.Theme.Main1,BorderSizePixel=0,Name="Main",Parent={1},Position=UDim2.new(0.5,-175,0.5,-100),Size=UDim2.new(0,350,0,200),}},
-				{3,"Frame",{BackgroundColor3=Settings.Theme.Main2,BorderSizePixel=0,ClipsDescendants=true,Name="Holder",Parent={2},Size=UDim2.new(1,0,1,0),}},
-				{4,"UIGradient",{Parent={3},Rotation=30,Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1,0),NumberSequenceKeypoint.new(1,1,0),}),}},
-				{5,"TextLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,Font=4,Name="Title",Parent={3},Position=UDim2.new(0,-190,0,15),Size=UDim2.new(0,100,0,50),Text="Dex",TextColor3=Settings.Theme.Text,TextSize=50,TextTransparency=1,}},
-				{6,"TextLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,Font=3,Name="Desc",Parent={3},Position=UDim2.new(0,-230,0,60),Size=UDim2.new(0,180,0,25),Text="Ultimate Debugging Suite",TextColor3=Settings.Theme.Text,TextSize=18,TextTransparency=1,}},
-				{7,"TextLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,Font=3,Name="StatusText",Parent={3},Position=UDim2.new(0,20,0,110),Size=UDim2.new(0,180,0,25),Text="Fetching API",TextColor3=Settings.Theme.Text,TextSize=14,TextTransparency=1,}},
-				{8,"Frame",{BackgroundColor3=Settings.Theme.Main1,BorderSizePixel=0,Name="ProgressBar",Parent={3},Position=UDim2.new(0,110,0,145),Size=UDim2.new(0,0,0,4),}},
-				{9,"Frame",{BackgroundColor3=Settings.Theme.ListSelection,BorderSizePixel=0,Name="Bar",Parent={8},Size=UDim2.new(0,0,1,0),}},
-				{10,"ImageLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,Image="rbxassetid://2764171053",ImageColor3=Settings.Theme.Main2,Parent={8},ScaleType=1,Size=UDim2.new(1,0,1,0),SliceCenter=Rect.new(2,2,254,254),}},
-				{11,"TextLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,Font=3,Name="Creator",Parent={2},Position=UDim2.new(1,-110,1,-20),Size=UDim2.new(0,105,0,20),Text="Developed Crack by Aldybeee",TextColor3=Settings.Theme.Text,TextSize=14,TextXAlignment=1,}},
-				{12,"UIGradient",{Parent={11},Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1,0),NumberSequenceKeypoint.new(1,1,0),}),}},
-				{13,"TextLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,Font=3,Name="Version",Parent={2},Position=UDim2.new(1,-110,1,-35),Size=UDim2.new(0,105,0,20),Text=Main.Version,TextColor3=Settings.Theme.Text,TextSize=14,TextXAlignment=1,}},
-				{14,"UIGradient",{Parent={13},Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1,0),NumberSequenceKeypoint.new(1,1,0),}),}},
-				{15,"ImageLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,BorderSizePixel=0,Image="rbxassetid://1427967925",Name="Outlines",Parent={2},Position=UDim2.new(0,-5,0,-5),ScaleType=1,Size=UDim2.new(1,10,1,10),SliceCenter=Rect.new(6,6,25,25),TileSize=UDim2.new(0,20,0,20),}},
-				{16,"UIGradient",{Parent={15},Rotation=-30,Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1,0),NumberSequenceKeypoint.new(1,1,0),}),}},
-				{17,"UIGradient",{Parent={2},Rotation=-30,Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1,0),NumberSequenceKeypoint.new(1,1,0),}),}},
-				{18,"UIDragDetector", {Parent={2}}},
-				{19,"TextLabel",{BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=1,Font=3,Name="ErrorText",Parent={3},Position=UDim2.new(0,20,0,160),Size=UDim2.new(0,310,0,30),Text="",TextColor3=Settings.Theme.Important,TextSize=14,TextWrapped=true,TextXAlignment=0,TextYAlignment=1,}}
-			})
-			Main.ShowGui(gui)
-			local backGradient = gui.Main.UIGradient
-			local outlinesGradient = gui.Main.Outlines.UIGradient
-			local holderGradient = gui.Main.Holder.UIGradient
-			local titleText = gui.Main.Holder.Title
-			local descText = gui.Main.Holder.Desc
-			local versionText = gui.Main.Version
-			local versionGradient = versionText.UIGradient
-			local creatorText = gui.Main.Creator
-			local creatorGradient = creatorText.UIGradient
-			local statusText = gui.Main.Holder.StatusText
-			local progressBar = gui.Main.Holder.ProgressBar
-			local errorText = gui.Main.Holder.ErrorText
-			local tweenS = service.TweenService
-
-			local fastwait = function(s)
-				if not s then
-					return service.RunService.RenderStepped:Wait()
-				end
-				return task.wait(s)
-			end
-
-			statusText.Text = initStatus
-
-			local function tweenNumber(n,ti,func)
-				local tweenVal = Instance.new("IntValue")
-				tweenVal.Value = 0
-				tweenVal.Changed:Connect(func)
-				local tween = tweenS:Create(tweenVal,ti,{Value = n})
-				tween:Play()
-				tween.Completed:Connect(function()
-					tweenVal:Destroy()
-				end)
-			end
-
-			local ti = TweenInfo.new(0.4,Enum.EasingStyle.Quad,Enum.EasingDirection.Out)
-			tweenNumber(100,ti,function(val)
-				val = val/200
-				local start = NumberSequenceKeypoint.new(0,0)
-				local a1 = NumberSequenceKeypoint.new(val,0)
-				local a2 = NumberSequenceKeypoint.new(math.min(0.5,val+math.min(0.05,val)),1)
-				if a1.Time == a2.Time then a2 = a1 end
-				local b1 = NumberSequenceKeypoint.new(1-val,0)
-				local b2 = NumberSequenceKeypoint.new(math.max(0.5,1-val-math.min(0.05,val)),1)
-				if b1.Time == b2.Time then b2 = b1 end
-				local goal = NumberSequenceKeypoint.new(1,0)
-				backGradient.Transparency = NumberSequence.new({start,a1,a2,b2,b1,goal})
-				outlinesGradient.Transparency = NumberSequence.new({start,a1,a2,b2,b1,goal})
-			end)
-
-			fastwait(0.4)
-
-			tweenNumber(100,ti,function(val)
-				val = val/166.66
-				local start = NumberSequenceKeypoint.new(0,0)
-				local a1 = NumberSequenceKeypoint.new(val,0)
-				local a2 = NumberSequenceKeypoint.new(val+0.01,1)
-				local goal = NumberSequenceKeypoint.new(1,1)
-				holderGradient.Transparency = NumberSequence.new({start,a1,a2,goal})
-			end)
-
-			tweenS:Create(titleText,ti,{Position = UDim2.new(0,60,0,15), TextTransparency = 0}):Play()
-			tweenS:Create(descText,ti,{Position = UDim2.new(0,20,0,60), TextTransparency = 0}):Play()
-
-			local function rightTextTransparency(obj)
-				tweenNumber(100,ti,function(val)
-					val = val/100
-					local a1 = NumberSequenceKeypoint.new(1-val,0)
-					local a2 = NumberSequenceKeypoint.new(math.max(0,1-val-0.01),1)
-					if a1.Time == a2.Time then a2 = a1 end
-					local start = NumberSequenceKeypoint.new(0,a1 == a2 and 0 or 1)
-					local goal = NumberSequenceKeypoint.new(1,0)
-					obj.Transparency = NumberSequence.new({start,a2,a1,goal})
-				end)
-			end
-			rightTextTransparency(versionGradient)
-			rightTextTransparency(creatorGradient)
-
-			fastwait(0.9)
-
-			local progressTI = TweenInfo.new(0.25,Enum.EasingStyle.Quad,Enum.EasingDirection.Out)
-
-			tweenS:Create(statusText,progressTI,{Position = UDim2.new(0,20,0,120), TextTransparency = 0}):Play()
-			tweenS:Create(progressBar,progressTI,{Position = UDim2.new(0,60,0,145), Size = UDim2.new(0,100,0,4)}):Play()
-
-			fastwait(0.25)
-
-			local function setProgress(text,n)
-				statusText.Text = text
-				tweenS:Create(progressBar.Bar,progressTI,{Size = UDim2.new(n,0,1,0)}):Play()
-			end
-
-			local function setError(text)
-				errorText.Text = text
-			end
-
-			local function close()
-				tweenS:Create(titleText,progressTI,{TextTransparency = 1}):Play()
-				tweenS:Create(descText,progressTI,{TextTransparency = 1}):Play()
-				tweenS:Create(versionText,progressTI,{TextTransparency = 1}):Play()
-				tweenS:Create(creatorText,progressTI,{TextTransparency = 1}):Play()
-				tweenS:Create(statusText,progressTI,{TextTransparency = 1}):Play()
-				tweenS:Create(errorText,progressTI,{TextTransparency = 1}):Play()
-				tweenS:Create(progressBar,progressTI,{BackgroundTransparency = 1}):Play()
-				tweenS:Create(progressBar.Bar,progressTI,{BackgroundTransparency = 1}):Play()
-				tweenS:Create(progressBar.ImageLabel,progressTI,{ImageTransparency = 1}):Play()
-
-				tweenNumber(100,TweenInfo.new(0.4,Enum.EasingStyle.Back,Enum.EasingDirection.In),function(val)
-					val = val/250
-					local start = NumberSequenceKeypoint.new(0,0)
-					local a1 = NumberSequenceKeypoint.new(0.6+val,0)
-					local a2 = NumberSequenceKeypoint.new(math.min(1,0.601+val),1)
-					if a1.Time == a2.Time then a2 = a1 end
-					local goal = NumberSequenceKeypoint.new(1,a1 == a2 and 0 or 1)
-					holderGradient.Transparency = NumberSequence.new({start,a1,a2,goal})
-				end)
-
-				fastwait(0.5)
-				gui.Main.BackgroundTransparency = 1
-				outlinesGradient.Rotation = 30
-
-				tweenNumber(100,ti,function(val)
-					val = val/100
-					local start = NumberSequenceKeypoint.new(0,1)
-					local a1 = NumberSequenceKeypoint.new(val,1)
-					local a2 = NumberSequenceKeypoint.new(math.min(1,val+math.min(0.05,val)),0)
-					if a1.Time == a2.Time then a2 = a1 end
-					local goal = NumberSequenceKeypoint.new(1,a1 == a2 and 1 or 0)
-					outlinesGradient.Transparency = NumberSequence.new({start,a1,a2,goal})
-					holderGradient.Transparency = NumberSequence.new({start,a1,a2,goal})
-				end)
-
-				fastwait(0.45)
-				gui:Destroy()
-			end
-
-			return {SetProgress = setProgress, SetError = setError, Close = close}
+			-- Sector X already owns the visible cinematic startup. Keep DEX progress
+			-- as internal status only so no second black intro window is created.
+			local introState = {
+				Status = tostring(initStatus or ""),
+				Progress = 0,
+				Error = nil,
+				Closed = false,
+			}
+			return {
+				SetProgress = function(text, progress)
+					introState.Status = tostring(text or introState.Status)
+					introState.Progress = math.clamp(tonumber(progress) or introState.Progress, 0, 1)
+				end,
+				SetError = function(text)
+					introState.Error = tostring(text or "Unknown DEX initialization error")
+					warn("[ALDYBEEE DEX] " .. introState.Error)
+				end,
+				Close = function() introState.Closed = true end,
+			}
 		end
 
 		Main.CreateApp = function(data)
@@ -16590,7 +17481,7 @@ return search]==]
 
 		Main.CreateMainGui = function()
 			local gui = create({
-				{1,"ScreenGui",{IgnoreGuiInset=true,Name="MainMenu",}},
+				{1,SX_SURFACE_ROOT_CLASS,{IgnoreGuiInset=true,Name="MainMenu",}},
 				{2,"TextButton",{AnchorPoint=Vector2.new(0.5,0),AutoButtonColor=false,BackgroundColor3=Color3.new(0.17647059261799,0.17647059261799,0.17647059261799),BorderSizePixel=0,Font=4,Name="OpenButton",Parent={1},Position=UDim2.new(0.5,0,0,2),Size=UDim2.new(0,32,0,32),Text="Dex",TextColor3=Color3.new(1,1,1),TextSize=16,TextTransparency=0.20000000298023,}},
 				{3,"UICorner",{CornerRadius=UDim.new(0,4),Parent={2},}},
 				{4,"Frame",{AnchorPoint=Vector2.new(0.5,0),BackgroundColor3=Color3.new(0.17647059261799,0.17647059261799,0.17647059261799),ClipsDescendants=true,Name="MainFrame",Parent={2},Position=UDim2.new(0.5,0,1,-4),Size=UDim2.new(0,224,0,200),}},
@@ -16651,8 +17542,6 @@ return search]==]
 			Main.CreateApp({Name = "Explorer", IconMap = Main.LargeIcons, Icon = "Explorer", Open = true, Window = Explorer.Window})
 
 			Main.CreateApp({Name = "Properties", IconMap = Main.LargeIcons, Icon = "Properties", Open = true, Window = Properties.Window})
-
-			Main.CreateApp({Name = "ScriptViewer", IconMap = Main.LargeIcons, Icon = "Script_Viewer", Window = ScriptViewer.Window})
 
 			Main.CreateApp({Name = "Notepad", IconMap = Main.LargeIcons, Icon = "ScriptEdit", Window = Notepad.Window})
 
@@ -16804,7 +17693,6 @@ return search]==]
 				intro.SetProgress("Initializing Modules",0.9)
 				Explorer.Init()
 				Properties.Init()
-				ScriptViewer.Init()
 				Notepad.Init()
 				ModelViewer.Init()
 				SaveInstance.Init()
@@ -16834,6 +17722,10 @@ return search]==]
 				Main.CreateMainGui()
 				Explorer.Window:Show({Align = "right", Pos = 1, Size = 0.5, Silent = true})
 				Properties.Window:Show({Align = "right", Pos = 2, Size = 0.5, Silent = true})
+				-- Consume mouse-wheel input over Explorer and Notepad windows.
+				-- Their own GUI scrolling remains active; the default Roblox camera
+				-- controller no longer zooms the world while either window is hovered.
+				bindDexExplorerWheelGuard(Explorer, Apps.Notepad)
 				Lib.DeferFunc(function() Lib.Window.ToggleSide("right") end)
 			end
 
@@ -16843,6 +17735,7 @@ return search]==]
 
 			if success then
 				_G.ALDYBEEE_DEX_LOADED = true
+				_G.ALDYBEEE_DEX_BUILD_TAG = DEX_BUILD_TAG
 				_G.ALDYBEEE_DEX_LOADING = nil
 				-- Done
 				intro.SetProgress("Complete",1)
@@ -16867,12 +17760,53 @@ return search]==]
 			Main.AppControls = {}
 			Main.Plugins = {}
 
+			unbindDexExplorerWheelGuard()
+
+			local dexGuiSet = {}
 			if type(_G.ALDYBEEE_DEX_GUI) == "table" then
 				for _, gui in pairs(_G.ALDYBEEE_DEX_GUI) do
+					if gui then dexGuiSet[gui] = true end
 					pcall(function() gui:Destroy() end)
 				end
 			end
 
+			-- Do not drain the shared SX_SurfaceRootRecords table. Sector X's
+			-- ALDYBEEE_SECTOR_X_V27 root is not a DEX window and must stay alive.
+			for index = #SX_SurfaceRootRecords, 1, -1 do
+				local record = SX_SurfaceRootRecords[index]
+				if isDexRootRecord(record, dexGuiSet) then
+					local frame = record.frame
+					record.destroyed = true
+					if frame then
+						SX_SurfaceRootByFrame[frame] = nil
+						if frame.Parent then pcall(function() frame:Destroy() end) end
+					end
+					if record.surface and record.surface.Parent then
+						pcall(function() record.surface:Destroy() end)
+					end
+					for removeIndex = #SX_SurfaceRootRecords, 1, -1 do
+						if SX_SurfaceRootRecords[removeIndex] == record then
+							table.remove(SX_SurfaceRootRecords, removeIndex)
+							break
+						end
+					end
+				end
+			end
+
+			if #SX_SurfaceRootRecords == 0 then
+				if SX_SurfaceRootRenderConnection then
+					pcall(function() SX_SurfaceRootRenderConnection:Disconnect() end)
+					SX_SurfaceRootRenderConnection = nil
+				end
+				sxStopSurfaceInputRouter()
+				if SX_SurfaceRootAdornee and SX_SurfaceRootAdornee.Parent then
+					pcall(function() SX_SurfaceRootAdornee:Destroy() end)
+				end
+				SX_SurfaceRootAdornee = nil
+			else
+				-- Retained Sector X roots continue using the shared canvas.
+				pcall(sxUpdateSurfaceRootLayers)
+			end
 			_G.ALDYBEEE_DEX_GUI = {}
 		end
 
@@ -16899,11 +17833,13 @@ return search]==]
 		_G.ALDYBEEE_DEX_LOADING = nil
 		_G.ALDYBEEE_DEX_TOGGLE = nil
 		_G.ALDYBEEE_DEX_UNINIT = nil
+		_G.ALDYBEEE_DEX_BUILD_TAG = nil
 	end
 
 	-- Start
 	Main.Init()
 end
+-- ==================== [ALDY SECTOR X - FPP COMBAT PANEL] ====================
 local function launchFPP()
 	local CoreGui = game:GetService("CoreGui")
 	local existing = getStealthGui("AldyFPPCombat")
@@ -17089,7 +18025,7 @@ local function launchFPP()
 	end)
 
 	local DebugMenu = { }
-	DebugMenu["SC"] = Instance.new("ScreenGui", CoreGui)
+	DebugMenu["SC"] = sxCreateSurfaceRoot()
 	DebugMenu["SC"].Name = "Debug"
 	DebugMenu["Main"] = Instance.new("Frame", DebugMenu["SC"])
 	DebugMenu["Main"].Name = "Debug Menu"
@@ -17386,16 +18322,9 @@ local function launchFPP()
 			elseif game.PlaceId == 379614936 then
 				if Aldybeee.Colors.ColorOverride == nil then
 					if not Aldybeee.FriendList[Plr.Name] then
-						local targ = MyPlr:FindFirstChild("PlayerGui"):FindFirstChild("ScreenGui"):FindFirstChild("UI"):FindFirstChild("Target"):FindFirstChild("Img"):FindFirstChild("PlayerText")
-						if targ then
-							if Plr.Name:lower() == targ.Text:lower() then
-								PickedColor = Aldybeee.Colors.Enemy
-							else
-								PickedColor = Aldybeee.Colors.Neutral
-							end
-						else
-							PickedColor = Aldybeee.Colors.Neutral
-						end
+						-- UI game milik pemain tidak dibaca dari container pemain.
+						-- Tanpa sumber target yang tersedia, gunakan warna netral dengan aman.
+						PickedColor = Aldybeee.Colors.Neutral
 					else
 						PickedColor = Aldybeee.Colors.Friend
 					end
@@ -18079,7 +19008,7 @@ local function launchFPP()
 	function InitMain()
 		-- Objects
 
-		local Aldybeee20 = Instance.new("ScreenGui")
+		local Aldybeee20 = sxCreateSurfaceRoot()
 		local MainFrame = Instance.new("Frame")
 		local Title = Instance.new("TextLabel")
 		local design = Instance.new("Frame")
@@ -18157,8 +19086,7 @@ local function launchFPP()
 
 		Aldybeee20.Name = "Aldybeee 3.0"
 		stealthProtectGui(Aldybeee20, "AldyFPPCombat")
-		Aldybeee20.ResetOnSpawn = false
-
+	
 		MainFrame.Name = "MainFrame"
 		MainFrame.Parent = Aldybeee20
 		MainFrame.Active = true
@@ -18168,6 +19096,7 @@ local function launchFPP()
 		MainFrame.Draggable = true
 		MainFrame.Position = UDim2.new(0.200000003, -175, 0.5, -100)
 		MainFrame.Size = UDim2.new(0, 350, 0, 315)
+        if attachMenuBg then attachMenuBg(MainFrame, "AldyFPPCombat", true) end
 
 		Title.Name = "Title"
 		Title.Parent = MainFrame
@@ -19032,11 +19961,11 @@ Made for creators. Built for development.
 		-- ============================================================
 		-- SECTOR X BLACK EDITION REMAKE STYLER (FPP + ALL SUB-MENUS)
 		-- ============================================================
-		local SX_PANEL = Color3.fromRGB(12, 12, 12)
-		local SX_BTN = Color3.fromRGB(14, 14, 14)
-		local SX_BTN_ON = Color3.fromRGB(24, 36, 28)
-		local SX_INPUT = Color3.fromRGB(8, 8, 8)
-		local SX_BORDER = Color3.fromRGB(58, 58, 58)
+		local SX_PANEL = SHINY_UI.PANEL_BG
+		local SX_BTN = SHINY_UI.BTN_BG
+		local SX_BTN_ON = SHINY_UI.BTN_HOVER
+		local SX_INPUT = SHINY_UI.INPUT_BG
+		local SX_BORDER = SHINY_UI.BORDER
 		local SX_BORDER_SOFT = Color3.fromRGB(36, 36, 36)
 		local SX_GREEN = Color3.fromRGB(92, 214, 141)
 		local SX_TEXT = Color3.fromRGB(245, 245, 245)
@@ -19382,7 +20311,7 @@ Made for creators. Built for development.
 		Crosshair.MouseButton1Click:connect(function()
 			Aldybeee.CrosshairEnabled = not Aldybeee.CrosshairEnabled
 			if Aldybeee.CrosshairEnabled then
-				local g = Instance.new("ScreenGui", CoreGui)
+				local g = sxCreateSurfaceRoot()
 				g.Name = "Corsshair"
 				local line1 = Instance.new("TextLabel", g)
 				line1.Text = ""
@@ -19811,6 +20740,7 @@ Made for creators. Built for development.
 	end
 
 	InitMain()
+    if applyShinyStyleToMenu then applyShinyStyleToMenu(Aldybeee20, "AldyFPPCombat") end
 
 	Run:BindToRenderStep("UpdateESP", Enum.RenderPriority.Character.Value, function()
 		if not Aldybeee.ESPEnabled then return end
@@ -19941,11 +20871,12 @@ Made for creators. Built for development.
 
 end
 
+-- ==================== [ALDY SECTOR X - FLING PLAYER PANEL] ====================
 local function launchFlingGui()
 	local CoreGui = game:GetService("CoreGui")
-	local existing = getStealthGui("SectorX_FlingPlayerGui")
+	local existing = getStealthGui("SectorX_FlingCoreGui")
 	if existing then
-		existing.Enabled = not existing.Enabled
+		existing.Visible = not existing.Visible
 		return
 	end
 
@@ -19955,10 +20886,9 @@ local function launchFlingGui()
 	local LocalPlayer = Players.LocalPlayer
 
 	-- Create GUI
-	local FlingGui = Instance.new("ScreenGui")
-	FlingGui.Name = "SectorX_FlingPlayerGui"
-	FlingGui.ResetOnSpawn = false
-	stealthProtectGui(FlingGui, "SectorX_FlingPlayerGui")
+	local FlingGui = sxCreateSurfaceRoot()
+	FlingGui.Name = "SectorX_FlingCoreGui"
+	stealthProtectGui(FlingGui, "SectorX_FlingCoreGui")
 
 
 	local Frame = Instance.new("Frame")
@@ -19967,6 +20897,8 @@ local function launchFlingGui()
 	Frame.BackgroundColor3 = Color3.new(0, 0, 0)
 	Frame.BorderColor3 = Color3.new(0, 1, 0)
 	Frame.Parent = FlingGui
+    if attachMenuBg then attachMenuBg(Frame, "SectorX_FlingCoreGui", false) end
+    if applyShinyStyleToMenu then applyShinyStyleToMenu(FlingGui, "SectorX_FlingCoreGui") end
 
 	local TextBox = Instance.new("TextBox")
 	TextBox.Size = UDim2.new(1, -20, 0, 30)
@@ -20109,11 +21041,11 @@ local function launchFlingGui()
 	end)
 end
 
+-- ==================== [ALDY SECTOR X - REMOTE CONTROL / REMOTE SCANNER] ====================
 local function launchRemoteControl()
-	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
 	local existing = getStealthGui("AldyRemoteControl")
 	if existing then
-		existing.Enabled = not existing.Enabled
+		existing.Visible = not existing.Visible
 		return
 	end
 
@@ -20129,11 +21061,8 @@ local function launchRemoteControl()
 		AMBER = Color3.fromRGB(255, 196, 92)
 	}
 
-	local gui = Instance.new("ScreenGui")
+	local gui = sxCreateSurfaceRoot()
 	gui.Name = "AldyRemoteControl"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 999
 	stealthProtectGui(gui, "AldyRemoteControl")
 
 	local function addShimmer(target, speed, transPeak)
@@ -20226,6 +21155,7 @@ local function launchRemoteControl()
 	main.BorderSizePixel = 0
 	main.ClipsDescendants = true
 	main.Parent = gui
+    if attachMenuBg then attachMenuBg(main, "AldyRemoteControl", true) end
 
 	local mainZoom = Instance.new("UIScale")
 	mainZoom.Name = "ZoomScale"
@@ -20304,7 +21234,7 @@ local function launchRemoteControl()
 	headerTitleLabel.Position = UDim2.fromScale(0, 0)
 	headerTitleLabel.Size = UDim2.new(1, -46, 1, 0)
 	headerTitleLabel.BackgroundTransparency = 1
-	headerTitleLabel.Text = "DRAG"
+	headerTitleLabel.Text = ""
 	headerTitleLabel.TextColor3 = C.MUTED
 	headerTitleLabel.TextSize = 9
 	headerTitleLabel.Font = Enum.Font.GothamBold
@@ -20390,6 +21320,9 @@ local function launchRemoteControl()
 	local activeTabName = "Scan"
 	local isMinimized = false
 	local running = false
+	local callStopping = false
+	local callStopReason = nil
+	local callHotkeyConn = nil
 	local closing = false
 
 	local normalSize = main.Size
@@ -20438,7 +21371,12 @@ local function launchRemoteControl()
 	local function zoomOutAndClose()
 		if closing then return end
 		closing = true
-		running = false
+		if running then
+			running = false
+			callStopping = true
+			callStopReason = "close"
+			SXState.remoteCallStopHotkeyActive = false
+		end
 		local t = TweenService:Create(
 			mainZoom,
 			TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
@@ -20705,6 +21643,23 @@ local function launchRemoteControl()
 
 	local selectedRemoteLabel
 
+local fullNameCache = setmetatable({}, {__mode = "k"})
+	local scanIncludeWorkspace = false -- ubah ke true kalau mau ikut scan Workspace & pohon UI pemain
+
+	local function getCachedFullName(inst)
+		if not inst then return "" end
+		local cached = fullNameCache[inst]
+		if cached then
+			return cached
+		end
+		local ok, path = pcall(function()
+			return inst:GetFullName()
+		end)
+		path = ok and path or inst.Name
+		fullNameCache[inst] = path
+		return path
+	end
+
 	local function getSelectedRemotes()
 		local list = {}
 		for remote, isSel in pairs(selected) do
@@ -20712,7 +21667,11 @@ local function launchRemoteControl()
 				table.insert(list, remote)
 			end
 		end
-		table.sort(list, function(a, b) return a:GetFullName() < b:GetFullName() end)
+		if #list > 1 then
+			table.sort(list, function(a, b)
+				return getCachedFullName(a) < getCachedFullName(b)
+			end)
+		end
 		return list
 	end
 
@@ -20725,7 +21684,7 @@ local function launchRemoteControl()
 				selectedRemoteLabel.Text = "(belum ada remote yang dicentang)"
 				selectedRemoteLabel.TextColor3 = C.MUTED
 			elseif n == 1 then
-				selectedRemoteLabel.Text = list[1]:GetFullName()
+				selectedRemoteLabel.Text = getCachedFullName(list[1])
 				selectedRemoteLabel.TextColor3 = C.WHITE
 			else
 				selectedRemoteLabel.Text = n .. " remote dipilih (" .. list[1].Name .. ", ...)"
@@ -20749,7 +21708,7 @@ local function launchRemoteControl()
 				or (filterMode == "RemoteFunction" and remote:IsA("RemoteFunction"))
 
 			if typeMatch then
-				local path = remote:GetFullName()
+				local path = getCachedFullName(remote)
 				local matches = query == ""
 					or string.find(string.lower(path), query, 1, true)
 					or string.find(string.lower(remote.Name), query, 1, true)
@@ -20786,6 +21745,19 @@ local function launchRemoteControl()
 		countValue.Text = count .. " / 80 (" .. #scanned .. ")"
 	end
 
+	local scopeBtn = rcButton(scanPage, "Scope: RepStorage", UDim2.new(1, 0, 0, 26), UDim2.new(), C.PANEL)
+	scopeBtn.TextColor3 = C.GREEN
+	scopeBtn.MouseButton1Click:Connect(function()
+		scanIncludeWorkspace = not scanIncludeWorkspace
+		if scanIncludeWorkspace then
+			scopeBtn.Text = "Scope: All (+Workspace)"
+			scopeBtn.TextColor3 = C.AMBER
+		else
+			scopeBtn.Text = "Scope: RepStorage"
+			scopeBtn.TextColor3 = C.GREEN
+		end
+	end)
+
 	filterButton.MouseButton1Click:Connect(function()
 		if filterMode == "All" then
 			filterMode = "RemoteEvent"
@@ -20800,33 +21772,60 @@ local function launchRemoteControl()
 		renderResults()
 	end)
 
+	local function collectFromContainer(container, out)
+		if not container then return end
+		local ok, desc = pcall(function()
+			return container:GetDescendants()
+		end)
+		if not ok or type(desc) ~= "table" then return end
+		for i = 1, #desc do
+			local obj = desc[i]
+			if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+				out[#out + 1] = obj
+			end
+		end
+	end
+
 	local function scan()
+		local t0 = os.clock()
 		statusValue.Text = "Scanning..."
 		progressLabel.Text = "Scanning"
-		progressFill.Size = UDim2.fromScale(0, 1)
+		progressFill.Size = UDim2.fromScale(0.35, 1)
+		percentLabel.Text = "35%"
 
 		table.clear(scanned)
 		table.clear(selected)
+		table.clear(fullNameCache)
 
-		local objects = game:GetDescendants()
-		local total = #objects
-		for i, object in ipairs(objects) do
-			if object:IsA("RemoteEvent") or object:IsA("RemoteFunction") then
-				table.insert(scanned, object)
-			end
-			if i % 100 == 0 then
-				local p = i / math.max(total, 1)
-				progressFill.Size = UDim2.fromScale(p, 1)
-				percentLabel.Text = math.floor(p * 100) .. "%"
-				task.wait()
+		local found = {}
+		collectFromContainer(ReplicatedStorage, found)
+
+		if scanIncludeWorkspace then
+			progressFill.Size = UDim2.fromScale(0.7, 1)
+			percentLabel.Text = "70%"
+			collectFromContainer(Workspace, found)
+			local lp = Players.LocalPlayer
+		end
+
+		for i = 1, #found do
+			local rem = found[i]
+			if rem and rem.Parent then
+				getCachedFullName(rem)
+				scanned[#scanned + 1] = rem
 			end
 		end
 
-		table.sort(scanned, function(a, b) return a:GetFullName() < b:GetFullName() end)
+		if #scanned > 1 then
+			table.sort(scanned, function(a, b)
+				return getCachedFullName(a) < getCachedFullName(b)
+			end)
+		end
+
+		local elapsedMs = math.floor((os.clock() - t0) * 1000)
 		progressFill.Size = UDim2.fromScale(1, 1)
 		percentLabel.Text = "100%"
-		progressLabel.Text = "Completed"
-		statusValue.Text = "Scan selesai"
+		progressLabel.Text = "Completed (" .. tostring(elapsedMs) .. "ms)"
+		statusValue.Text = "Selesai " .. tostring(elapsedMs) .. "ms"
 		updateSelected()
 		renderResults()
 	end
@@ -20879,7 +21878,7 @@ local function launchRemoteControl()
 	delayBox.Text = "10"
 
 	local callButton = rcButton(callPage, "Call Remote", UDim2.new(1, 0, 0, 30), UDim2.new(), C.PANEL2)
-	local stopButton = rcButton(callPage, "Stop", UDim2.new(1, 0, 0, 30), UDim2.new(), C.PANEL)
+	local stopButton = rcButton(callPage, "Stop (X)", UDim2.new(1, 0, 0, 30), UDim2.new(), C.PANEL)
 	local copyButton = rcButton(callPage, "Copy Path", UDim2.new(1, 0, 0, 30), UDim2.new(), C.PANEL)
 
 	local callResultTitle = rcPanel(callPage, 24)
@@ -20888,23 +21887,87 @@ local function launchRemoteControl()
 	local callResult = rcPanel(callPage, 32)
 	local callResultText = rcLabel(callResult, "Belum ada panggilan.", UDim2.fromScale(0.94, 1), UDim2.fromScale(0.03, 0), C.MUTED)
 
+	local function stopActiveCall(source)
+		if not running then return false end
+		running = false
+		callStopping = true
+		callStopReason = source or "button"
+		SXState.remoteCallStopHotkeyActive = false
+		callStatusValue.Text = callStopReason == "X" and "Menghentikan (X)..." or "Menghentikan..."
+		callStatusValue.TextColor3 = C.AMBER
+		callResultText.Text = "Menghentikan call setelah request aktif selesai..."
+		callResultText.TextColor3 = C.AMBER
+		return true
+	end
+
+	-- Emergency stop works even if the scanner window is not focused.
+	-- It only cancels this panel's active Call loop; it does not close the UI or stop scanning.
+	callHotkeyConn = UserInputService.InputBegan:Connect(function(input)
+		if input.KeyCode == Enum.KeyCode.X then
+			stopActiveCall("X")
+		end
+	end)
+
 	local testRemote = ReplicatedStorage:FindFirstChild("AldyRemoteTest", true)
 
 	local GuiService = game:GetService("GuiService")
 
-	local BLACKLIST_KEYWORDS = {
-		"teleport", "tp", "place", "lobby", "server", "rejoin", "join",
-		"kick", "ban", "leave", "disconnect", "crash", "shutdown"
+local BLACKLIST_KEYWORDS = {
+		"teleport", "tp", "place", "lobby", "server", "serverhop",
+		"rejoin", "autorejoin", "reconnect", "relog", "join",
+		"kick", "ban", "leave", "disconnect", "crash", "shutdown",
+		"queue", "retry", "afk", "hop", "switch"
 	}
 
+	-- Tambahkan nama persis remote auto-rejoin jika namanya unik (misal: "AutoRejoinRemote", "AR_Event")
+	local MANUAL_SKIP_NAMES = {
+		-- ["NamaRemoteAutoRejoin"] = true,
+	}
+
+	local manualBlockedRemotes = setmetatable({}, {__mode = "k"})
+
+	local function normalizeForMatch(str)
+		if type(str) ~= "string" then return "" end
+		local spaced = str:gsub("([a-z])([A-Z])", "%1 %2")
+		spaced = spaced:gsub("[_%-%.%/]+", " ")
+		return string.lower(spaced)
+	end
+
 	local function isBlacklistedRemote(remote)
+		if not remote then return true end
+		if manualBlockedRemotes[remote] then
+			return true
+		end
+		if MANUAL_SKIP_NAMES[remote.Name] then
+			return true
+		end
+
 		local nameLower = string.lower(remote.Name)
+		local nameNorm = normalizeForMatch(remote.Name)
 		local fullLower = ""
+		local fullNorm = ""
 		pcall(function()
-			fullLower = string.lower(remote:GetFullName())
+			local full = remote:GetFullName()
+			fullLower = string.lower(full)
+			fullNorm = normalizeForMatch(full)
 		end)
+
+		if string.find(nameLower, "rejoin", 1, true)
+			or string.find(nameLower, "reconnect", 1, true)
+			or string.find(nameLower, "relog", 1, true)
+			or string.find(nameNorm, "auto rejoin", 1, true)
+			or string.find(nameNorm, "auto reconnect", 1, true)
+			or string.find(nameNorm, "auto join", 1, true)
+		then
+			return true
+		end
+
 		for _, word in ipairs(BLACKLIST_KEYWORDS) do
-			if string.find(nameLower, word, 1, true) or string.find(fullLower, word, 1, true) then
+			if string.find(nameLower, word, 1, true)
+				or string.find(nameNorm, word, 1, true)
+				or string.find(fullLower, word, 1, true)
+				or string.find(fullNorm, word, 1, true)
+			then
 				return true
 			end
 		end
@@ -20966,8 +22029,7 @@ local function launchRemoteControl()
 	local logDirty = false
 
 	local function recordCall(remote, rType, ok)
-		local path = remote.Name
-		pcall(function() path = remote:GetFullName() end)
+		local path = getCachedFullName(remote)
 		local entry = callStats[path]
 		if not entry then
 			entry = {
@@ -21004,8 +22066,7 @@ local function launchRemoteControl()
 		stopLiveListeners()
 		for _, remote in ipairs(remoteList) do
 			if remote:IsA("RemoteEvent") then
-				local path = remote.Name
-				pcall(function() path = remote:GetFullName() end)
+				local path = getCachedFullName(remote)
 
 				local conn = remote.OnClientEvent:Connect(function(...)
 					local now = os.clock()
@@ -21038,10 +22099,8 @@ local function launchRemoteControl()
 		end
 	end
 
-
-
 	callButton.MouseButton1Click:Connect(function()
-		if running then return end
+		if running or callStopping then return end
 		local rawTargets = getSelectedRemotes()
 		if #rawTargets == 0 then
 			testRemote = ReplicatedStorage:FindFirstChild("AldyRemoteTest", true)
@@ -21055,7 +22114,6 @@ local function launchRemoteControl()
 			return
 		end
 
-		-- Filter remote berbahaya (teleport/kick/dll) sebelum mulai
 		local targets = {}
 		local skippedCount = 0
 		for _, remote in ipairs(rawTargets) do
@@ -21072,7 +22130,6 @@ local function launchRemoteControl()
 			return
 		end
 
-		-- Jumlah Call = 0 atau kosong -> Loop Terus (∞) sampai klik Stop
 		local rawAmount = tonumber(amountBox.Text)
 		local isInfinite = (rawAmount == nil or rawAmount <= 0)
 		local amount = isInfinite and math.huge or math.clamp(rawAmount, 1, 50000)
@@ -21091,7 +22148,10 @@ local function launchRemoteControl()
 
 		attachLiveListeners(targets)
 
+		callStopReason = nil
+		callStopping = false
 		running = true
+		SXState.remoteCallStopHotkeyActive = true
 		totalSent = 0
 		callStatusValue.Text = isInfinite and "Looping (∞)..." or "Calling..."
 		callStatusValue.TextColor3 = C.GREEN
@@ -21110,22 +22170,26 @@ local function launchRemoteControl()
 					idx += 1
 					for _, remote in ipairs(targets) do
 						if not running then break end
-						totalSent += 1
-						lastCalledName = remote.Name
-						if remote:IsA("RemoteEvent") then
-							lastCalledType = "RE"
-							local ok = pcall(function()
-								remote:FireServer("STUDIO_STRESS_TEST", idx, table.unpack(args, 1, args.n))
-							end)
-							recordCall(remote, "RE", ok)
-						elseif remote:IsA("RemoteFunction") then
-							lastCalledType = "RF"
-							task.spawn(function()
+						if isBlacklistedRemote(remote) then
+							skippedCount += 1
+						else
+							totalSent += 1
+							lastCalledName = remote.Name
+							if remote:IsA("RemoteEvent") then
+								lastCalledType = "RE"
 								local ok = pcall(function()
-									remote:InvokeServer("STUDIO_STRESS_TEST", idx, table.unpack(args, 1, args.n))
+									remote:FireServer("STUDIO_STRESS_TEST", idx, table.unpack(args, 1, args.n))
+								end)
+								recordCall(remote, "RE", ok)
+							elseif remote:IsA("RemoteFunction") then
+								lastCalledType = "RF"
+								-- Keep InvokeServer in this worker so X/Stop prevents any new
+								-- calls after the currently yielding request returns.
+								local ok = pcall(function()
+									return remote:InvokeServer("STUDIO_STRESS_TEST", idx, table.unpack(args, 1, args.n))
 								end)
 								recordCall(remote, "RF", ok)
-							end)
+							end
 						end
 					end
 				end
@@ -21145,16 +22209,26 @@ local function launchRemoteControl()
 			pcall(function()
 				GuiService:ClearError()
 			end)
-			callStatusValue.Text = "Selesai"
+			local stoppedBy = callStopReason
+			SXState.remoteCallStopHotkeyActive = false
+			callStopping = false
+			callStopReason = nil
+			if stoppedBy == "X" then
+				callStatusValue.Text = "Dihentikan (X)"
+				callResultText.Text = "Dihentikan: " .. totalSent .. "x (" .. lastCalledName .. ")"
+			elseif stoppedBy == "button" then
+				callStatusValue.Text = "Dihentikan"
+				callResultText.Text = "Dihentikan: " .. totalSent .. "x (" .. lastCalledName .. ")"
+			elseif gui and gui.Parent then
+				callStatusValue.Text = "Selesai"
+				callResultText.Text = "Selesai: " .. totalSent .. "x (" .. lastCalledName .. ")"
+			end
 			callStatusValue.TextColor3 = C.AMBER
-			callResultText.Text = "Selesai: " .. totalSent .. "x (" .. lastCalledName .. ")"
 		end)
 	end)
 
 	stopButton.MouseButton1Click:Connect(function()
-		running = false
-		callStatusValue.Text = "Dihentikan"
-		callStatusValue.TextColor3 = C.AMBER
+		stopActiveCall("button")
 	end)
 
 	copyButton.MouseButton1Click:Connect(function()
@@ -21356,6 +22430,13 @@ local function launchRemoteControl()
 
 	gui.Destroying:Connect(function()
 		running = false
+		callStopping = true
+		callStopReason = "close"
+		SXState.remoteCallStopHotkeyActive = false
+		if callHotkeyConn then
+			callHotkeyConn:Disconnect()
+			callHotkeyConn = nil
+		end
 		stopLiveListeners()
 		pcall(function()
 			GuiService:ClearError()
@@ -21366,14 +22447,1694 @@ local function launchRemoteControl()
 	end)
 
 	showPage(activeTabName)
+	if applyShinyStyleToMenu then applyShinyStyleToMenu(gui, "AldyRemoteControl") end
 	zoomInMenu()
 end
 
+
+local invisActive = false
+local invisConn = nil
+local invisSavedTrans = {}
+
+local function setLocalGhostTransparency(char, isGhost)
+	if not char then return end
+	if isGhost then
+		table.clear(invisSavedTrans)
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+				invisSavedTrans[part] = part.Transparency
+				part.Transparency = math.max(part.Transparency, 0.55)
+			end
+		end
+	else
+		for part, oldTrans in pairs(invisSavedTrans) do
+			if part and part.Parent then
+				part.Transparency = oldTrans
+			end
+		end
+		table.clear(invisSavedTrans)
+	end
+end
+
+-- ==================== [ALDY SECTOR X - FE INVISIBLE / CHARACTER VISIBILITY] ====================
+local function stopFEInvisible()
+	invisActive = false
+	if invisConn then
+		invisConn:Disconnect()
+		invisConn = nil
+	end
+	local char = Players.LocalPlayer and Players.LocalPlayer.Character
+	setLocalGhostTransparency(char, false)
+end
+
+local function toggleFEInvisible()
+	local lp = Players.LocalPlayer
+	local char = lp and lp.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	if not char or not hrp or not hum then
+		if notify then notify("KARAKTER TIDAK DITEMUKAN.", "error") end
+		return
+	end
+
+	if invisActive then
+		stopFEInvisible()
+		if notify then notify("FE INVISIBLE: OFF", "success") end
+		return
+	end
+
+	invisActive = true
+	setLocalGhostTransparency(char, true)
+
+	invisConn = RunService.Heartbeat:Connect(function()
+		if not invisActive then return end
+		local c = lp.Character
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if not root or not h or h.Health <= 0 then
+			stopFEInvisible()
+			return
+		end
+
+		local realCF = root.CFrame
+		local realCamOffset = h.CameraOffset
+
+		local voidLimit = (Workspace.FallenPartsDestroyHeight or -500) + 60
+		local hideY = math.max(realCF.Y - 180, voidLimit)
+		local hideCF = CFrame.new(realCF.X, hideY, realCF.Z) * (realCF - realCF.Position)
+
+		root.CFrame = hideCF
+		h.CameraOffset = realCamOffset + Vector3.new(0, realCF.Y - hideY, 0)
+
+		RunService.RenderStepped:Wait()
+
+		if root and root.Parent then
+			root.CFrame = realCF
+		end
+		if h and h.Parent then
+			h.CameraOffset = realCamOffset
+		end
+	end)
+
+	if notify then notify("FE INVISIBLE: ON (SERVER-SIDE)", "success") end
+end
+
+-- Auto-reset saat karakter respawn
+Players.LocalPlayer.CharacterAdded:Connect(function()
+	stopFEInvisible()
+end)
+
+do
+	local infHighJumpActive = false
+	local infHighJumpConn = nil
+	local lastJumpTime = 0
+	local JUMP_VELOCITY = 75 -- Lebih aman dari rubberband (50 = normal, 75-90 = tinggi aman)
+	local JUMP_COOLDOWN = 0.22 -- Jeda antar loncatan di udara agar tidak kena velocity spike
+
+	local function stopInfHighJump()
+		infHighJumpActive = false
+		if infHighJumpConn then
+			infHighJumpConn:Disconnect()
+			infHighJumpConn = nil
+		end
+	end
+
+	local function toggleInfHighJump()
+		local lp = Players.LocalPlayer
+		local char = lp and lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not hum then
+			if notify then notify("KARAKTER TIDAK DITEMUKAN.", "error") end
+			return
+		end
+
+		if infHighJumpActive then
+			stopInfHighJump()
+			if notify then notify("INF HIGH JUMP: OFF", "success") end
+			return
+		end
+
+		infHighJumpActive = true
+		infHighJumpConn = UserInputService.JumpRequest:Connect(function()
+			if not infHighJumpActive then return end
+			local now = os.clock()
+			if now - lastJumpTime < JUMP_COOLDOWN then return end
+
+			local c = lp.Character
+			local root = c and c:FindFirstChild("HumanoidRootPart")
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if root and h and h.Health > 0 then
+				lastJumpTime = now
+				local vel = root.AssemblyLinearVelocity
+				root.AssemblyLinearVelocity = Vector3.new(vel.X, JUMP_VELOCITY, vel.Z)
+			end
+		end)
+
+		if notify then notify("INF HIGH JUMP (STEALTH): ON", "success") end
+	end
+
+	SXState.stopInfHighJump = stopInfHighJump
+	SXState.toggleInfHighJump = toggleInfHighJump
+end
+
+do
+	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local TextChatService = game:GetService("TextChatService")
+	local Workspace = game:GetService("Workspace")
+	local StarterGui = game:GetService("StarterGui")
+	local CoreGui = game:GetService("CoreGui")
+	local TweenService = game:GetService("TweenService")
+	local UserInputService = game:GetService("UserInputService")
+	local RunService = game:GetService("RunService")
+
+	local GUI_NAME = "SX_TextChatAudit_Obsidian"
+	local activeTab = "Announcement & Chat"
+	local lastAuditSummary = "Audit belum dijalankan."
+
+	-- Palette [ALDY-OBSIDIAN-SHIMMER]
+	local THEME = {
+		bgTop       = Color3.fromRGB(14, 16, 22),
+		bgMid       = Color3.fromRGB(9, 10, 14),
+		bgBot       = Color3.fromRGB(6, 7, 10),
+		surface     = Color3.fromRGB(16, 18, 25),
+		surfaceSoft = Color3.fromRGB(22, 25, 34),
+		tabActive   = Color3.fromRGB(34, 39, 52),
+		btnBase     = Color3.fromRGB(24, 28, 38),
+		strokeDark  = Color3.fromRGB(38, 43, 56),
+		shimmerHi   = Color3.fromRGB(235, 242, 255),
+		shimmerMid  = Color3.fromRGB(92, 104, 134),
+		shimmerLo   = Color3.fromRGB(24, 27, 36),
+		textMain    = Color3.fromRGB(242, 245, 250),
+		textMuted   = Color3.fromRGB(142, 150, 168),
+
+		-- Warna Garis Indikator
+		safeGreen   = Color3.fromRGB(55, 255, 0),  -- Hijau (#37FF00): Aman
+		warnYellow  = Color3.fromRGB(255, 255, 0), -- Kuning (#FFFF00): Warning
+		noTcsRed    = Color3.fromRGB(153, 15, 15), -- Merah (#990F0F): Belum TCS Filter
+
+	}
+
+	local DEFAULT_COMMANDS = {
+		["/console"] = true, ["/help"] = true, ["/mute"] = true, ["/unmute"] = true,
+		["/version"] = true, ["/emote"] = true, ["/team"] = true, ["/whisper"] = true,
+		["/clear"] = true, ["/dance"] = true, ["/dance2"] = true, ["/dance3"] = true,
+	}
+
+	local function getParentGui()
+		local target = CoreGuiContainer or getCoreGuiContainer()
+		assert(target, "CoreGui is unavailable; ALDYBEEE GUI creation is disabled")
+		return target
+	end
+
+	local function copyText(str)
+		if setclipboard then
+			pcall(setclipboard, tostring(str))
+			if notify then notify("PATH DISALIN KE CLIPBOARD.", "success") end
+		end
+	end
+
+	-- BindableHoverSize (pakai fungsi bawaan Sector X jika ada, plus fallback otomatis)
+	local function bindHoverSize(button, hoverScale, pressScale)
+		hoverScale = hoverScale or 1.06
+		pressScale = pressScale or 0.94
+
+		if typeof(applyBindableHoverSize) == "function" then
+			local ok = pcall(applyBindableHoverSize, button, hoverScale, pressScale)
+			if ok then return end
+		end
+
+		local uiScale = button:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+		uiScale.Name = "BindableHoverScale"
+		uiScale.Scale = 1
+		uiScale.Parent = button
+
+		local hovered = false
+		local ti = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+		local function tweenTo(target)
+			TweenService:Create(uiScale, ti, { Scale = target }):Play()
+		end
+
+		button.MouseEnter:Connect(function()
+			hovered = true
+			tweenTo(hoverScale)
+		end)
+		button.MouseLeave:Connect(function()
+			hovered = false
+			tweenTo(1)
+		end)
+		button.MouseButton1Down:Connect(function()
+			tweenTo(pressScale)
+		end)
+		button.MouseButton1Up:Connect(function()
+			tweenTo(hovered and hoverScale or 1)
+		end)
+	end
+
+	-- Scanner Tab 1: Announcement & Chat
+	local function scanAnnouncementAndChat()
+		local results = {}
+		local counts = { safe = 0, warn = 0, red = 0 }
+
+		local function add(status, tag, title, desc)
+			local col = THEME.safeGreen
+			if status == "warn" then
+				col = THEME.warnYellow
+				counts.warn += 1
+			elseif status == "red" then
+				col = THEME.noTcsRed
+				counts.red += 1
+			else
+				counts.safe += 1
+			end
+			table.insert(results, { tag = tag, title = title, desc = desc, color = col })
+		end
+
+		local okVer, chatVer = pcall(function() return TextChatService.ChatVersion end)
+		if okVer and chatVer == Enum.ChatVersion.TextChatService then
+			add("safe", "AMAN", "TextChatService Aktif", "Terhubung ke TextChatService modern & pipeline Roblox Filtering.")
+		else
+			add("warn", "PERLU DITINJAU", "ChatVersion bukan TextChatService", "ChatVersion: " .. tostring(chatVer) .. ". Ini perlu diperiksa bersama fitur chat yang benar-benar tersedia; bukan bukti pelanggaran dengan sendirinya.")
+		end
+
+		local legacyFolder = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+		if legacyFolder then
+			add("warn", "PERLU DITINJAU", "Legacy Chat Events terdeteksi", "DefaultChatSystemChatEvents ditemukan. Pastikan apakah objek ini masih dipakai untuk percakapan antar-pemain.")
+		end
+
+		local channelsFolder = TextChatService:FindFirstChild("TextChannels")
+		if channelsFolder then
+			local general = channelsFolder:FindFirstChild("RBXGeneral")
+			if general then
+				add("safe", "AMAN", "RBXGeneral Aktif", "Channel standar TextChatService ditemukan & terfilter.")
+			else
+				add("warn", "PERLU DITINJAU", "RBXGeneral Tidak Ditemukan", "Experience mungkin memakai TextChannel khusus atau tidak menyediakan chat. Verifikasi alur chat sebelum membuat laporan.")
+			end
+
+			local customChannels = {}
+			for _, ch in ipairs(channelsFolder:GetChildren()) do
+				if ch:IsA("TextChannel") and ch.Name ~= "RBXGeneral" and ch.Name ~= "RBXSystem" then
+					table.insert(customChannels, ch.Name)
+				end
+			end
+			if #customChannels > 0 then
+				add("warn", "WARN", "Custom TextChannels (" .. #customChannels .. ")", table.concat(customChannels, ", "))
+			end
+		else
+			add("warn", "PERLU DITINJAU", "TextChannels tidak ditemukan", "Periksa apakah experience menyediakan percakapan antar-pemain dan apakah semua alurnya menggunakan TextChatService.")
+		end
+
+		local cmdFolder = TextChatService:FindFirstChild("TextChatCommands")
+		if cmdFolder then
+			local allCmds, customCmds = {}, {}
+			for _, cmd in ipairs(cmdFolder:GetChildren()) do
+				if cmd:IsA("TextChatCommand") then
+					local alias = (cmd.PrimaryAlias ~= "" and cmd.PrimaryAlias or cmd.Name)
+					table.insert(allCmds, alias)
+					if not DEFAULT_COMMANDS[alias:lower()] then
+						table.insert(customCmds, alias)
+					end
+				end
+			end
+			if #customCmds > 0 then
+				add("warn", "WARN", "Custom TextChatCommands (" .. #customCmds .. ")", table.concat(customCmds, ", "))
+			elseif #allCmds > 0 then
+				add("safe", "AMAN", "TextChatCommands Standar (" .. #allCmds .. ")", table.concat(allCmds, ", "))
+			end
+		end
+
+		local directChatKeywords = { "announce", "broadcast", "shout", "global", "systemmsg", "custommessage", "chat", "say", "message" }
+		local notifyKeywords = { "notif", "notify", "banner", "alert", "tag" }
+		local noTcsRemotes, warnRemotes = {}, {}
+
+		for _, root in ipairs({ ReplicatedStorage, Workspace, StarterGui }) do
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+					local lower = obj.Name:lower()
+					local matchedRed = false
+					for _, kw in ipairs(directChatKeywords) do
+						if lower:find(kw, 1, true) then
+							table.insert(noTcsRemotes, obj:GetFullName())
+							matchedRed = true
+							break
+						end
+					end
+					if not matchedRed then
+						for _, kw in ipairs(notifyKeywords) do
+							if lower:find(kw, 1, true) then
+								table.insert(warnRemotes, obj:GetFullName())
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if #noTcsRemotes > 0 then
+			add("warn", "KANDIDAT PEMERIKSAAN", "Remote bernama terkait chat (" .. #noTcsRemotes .. ")", "Nama remote hanya petunjuk, bukan bukti bahwa pesan pemain dikirim di luar TextChatService:\n" .. table.concat(noTcsRemotes, ",\n"))
+		end
+		if #warnRemotes > 0 then
+			add("warn", "WARN", "Notify/UI Remotes (" .. #warnRemotes .. ")", table.concat(warnRemotes, ",\n"))
+		end
+		if #noTcsRemotes == 0 and #warnRemotes == 0 then
+			add("safe", "AMAN", "Tidak Ada Custom Chat Remote", "Semua teks berjalan lewat TextChatService bawaan.")
+		end
+
+		return results, counts
+	end
+
+	-- Scanner Tab 2: Remote Event
+	local function scanTCSRemoteEvents()
+		local results = {}
+		local counts = { safe = 0, warn = 0, red = 0 }
+
+		local noTcsKeywords = { "chat", "text", "tcs", "announce", "msg", "message", "say", "broadcast", "shout", "global", "systemmsg", "custommessage" }
+		local warnKeywords = { "notif", "notify", "system", "admin", "vip", "cmd", "command", "log", "feed", "gacha", "catch", "report", "tag" }
+
+		for _, root in ipairs({ TextChatService, ReplicatedStorage, Workspace, StarterGui }) do
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+					local lower = obj.Name:lower()
+					local inTCS = obj:IsDescendantOf(TextChatService)
+					local status = nil
+
+					if inTCS then
+						status = "safe"
+					else
+						for _, kw in ipairs(noTcsKeywords) do
+							if lower:find(kw, 1, true) then
+								-- Nama remote saja tidak membuktikan adanya chat dua arah di luar TCS.
+								status = "warn"
+								break
+							end
+						end
+						if not status then
+							for _, kw in ipairs(warnKeywords) do
+								if lower:find(kw, 1, true) then
+									status = "warn"
+									break
+								end
+							end
+						end
+					end
+
+					if status then
+						local kind = obj:IsA("RemoteFunction") and "RF" or "RE"
+						local col, tag
+						if status == "safe" then
+							col = THEME.safeGreen
+							tag = "AMAN • " .. kind
+							counts.safe += 1
+						elseif status == "red" then
+							col = THEME.noTcsRed
+							tag = "REVIEW • " .. kind
+							counts.warn += 1
+						else
+							col = THEME.warnYellow
+							tag = "WARN • " .. kind
+							counts.warn += 1
+						end
+
+						table.insert(results, {
+							tag = tag,
+							title = obj.Name,
+							desc = obj:GetFullName(),
+							color = col,
+							copyable = obj:GetFullName(),
+						})
+					end
+				end
+			end
+		end
+
+		if #results == 0 then
+			counts.safe += 1
+			table.insert(results, {
+				tag = "AMAN",
+				title = "Bersih",
+				desc = "Tidak ditemukan RemoteEvent / RemoteFunction luar TCS.",
+				color = THEME.safeGreen,
+			})
+		end
+
+		return results, counts
+	end
+
+	local function openTextChatAudit()
+		local parent = getParentGui()
+		local existing = parent:FindFirstChild(GUI_NAME)
+		if existing then
+			local closeSignal = existing:FindFirstChild("TriggerClose")
+			if closeSignal and closeSignal:IsA("BindableEvent") then
+				closeSignal:Fire()
+			else
+				existing:Destroy()
+			end
+			return
+		end
+
+		local conns = {}
+		local function track(c)
+			table.insert(conns, c)
+			return c
+		end
+
+		local gui = sxCreateSurfaceRoot()
+		gui.Name = GUI_NAME
+				if not sxIsSurfaceRoot(gui) then gui.Parent = parent end
+
+		local closeEvent = Instance.new("BindableEvent")
+		closeEvent.Name = "TriggerClose"
+		closeEvent.Parent = gui
+
+		-- Main Frame (Persis sama dengan Sector X Default 0.214 x 0.431)
+		local main = Instance.new("Frame")
+		main.Name = "ObsidianMain"
+		main.AnchorPoint = Vector2.new(0.5, 0.5)
+		main.Position = UDim2.fromScale(0.5, 0.5)
+		main.Size = UDim2.fromScale(0.214, 0.431)
+		main.BackgroundColor3 = THEME.bgMid
+		main.BorderSizePixel = 0
+		main.ClipsDescendants = true
+		main.Parent = gui
+        if attachMenuBg then attachMenuBg(main, "TextChatAudit", true) end
+		Instance.new("UICorner", main).CornerRadius = UDim.new(0, 14)
+
+		local sizeConstraint = Instance.new("UISizeConstraint", main)
+		sizeConstraint.MinSize = Vector2.new(200, 180)
+		sizeConstraint.MaxSize = Vector2.new(900, 760)
+
+		-- Background Obsidian Gradient
+		local bgGrad = Instance.new("UIGradient", main)
+		bgGrad.Rotation = 135
+		bgGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, THEME.bgTop),
+			ColorSequenceKeypoint.new(0.5, THEME.bgMid),
+			ColorSequenceKeypoint.new(1, THEME.bgBot),
+		})
+
+		-- Shimmer Border Stroke
+		local mainStroke = Instance.new("UIStroke", main)
+		mainStroke.Color = Color3.fromRGB(255, 255, 255)
+		mainStroke.Thickness = 1.4
+		mainStroke.Transparency = 0.22
+		mainStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+		local strokeGrad = Instance.new("UIGradient", mainStroke)
+		strokeGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0.0, THEME.shimmerLo),
+			ColorSequenceKeypoint.new(0.35, THEME.shimmerMid),
+			ColorSequenceKeypoint.new(0.5, THEME.shimmerHi),
+			ColorSequenceKeypoint.new(0.65, THEME.shimmerMid),
+			ColorSequenceKeypoint.new(1.0, THEME.shimmerLo),
+		})
+
+		-- Top Shimmer Accent Line (Inset aman di dalam UICorner)
+		local shimmerLine = Instance.new("Frame", main)
+		shimmerLine.Name = "ObsidianShimmerLine"
+		shimmerLine.AnchorPoint = Vector2.new(0.5, 0)
+		shimmerLine.Size = UDim2.new(1, -30, 0, 2)
+		shimmerLine.Position = UDim2.new(0.5, 0, 0, 1)
+		shimmerLine.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		shimmerLine.BorderSizePixel = 0
+		shimmerLine.ZIndex = 5
+		Instance.new("UICorner", shimmerLine).CornerRadius = UDim.new(1, 0)
+
+		local lineGrad = Instance.new("UIGradient", shimmerLine)
+		lineGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0.0, THEME.shimmerLo),
+			ColorSequenceKeypoint.new(0.42, THEME.shimmerMid),
+			ColorSequenceKeypoint.new(0.5, THEME.shimmerHi),
+			ColorSequenceKeypoint.new(0.58, THEME.shimmerMid),
+			ColorSequenceKeypoint.new(1.0, THEME.shimmerLo),
+		})
+
+		-- Zoom In / Zoom Out UIScale
+		local zoomScale = Instance.new("UIScale", main)
+		zoomScale.Name = "ZoomScale"
+		zoomScale.Scale = 0.72
+
+		-- Header (Draggable, tanpa judul theme, cukup SCAN TEXTCHATSERVICE)
+		local header = Instance.new("Frame", main)
+		header.Name = "Header"
+		header.Size = UDim2.new(1, 0, 0, 42)
+		header.Position = UDim2.new(0, 0, 0, 0)
+		header.BackgroundTransparency = 1
+		header.BorderSizePixel = 0
+		header.Active = true
+
+		local headerDivider = Instance.new("Frame", header)
+		headerDivider.AnchorPoint = Vector2.new(0.5, 1)
+		headerDivider.Size = UDim2.new(1, -24, 0, 1)
+		headerDivider.Position = UDim2.new(0.5, 0, 1, 0)
+		headerDivider.BackgroundColor3 = THEME.strokeDark
+		headerDivider.BackgroundTransparency = 0.45
+		headerDivider.BorderSizePixel = 0
+
+		-- Judul Header: SCAN TEXTCHATSERVICE dengan animasi obsidian shimmer
+		local titleLbl = Instance.new("TextLabel", header)
+		titleLbl.Name = "ObsidianTitle"
+		titleLbl.AnchorPoint = Vector2.new(0, 0.5)
+		titleLbl.Size = UDim2.new(1, -86, 0, 20)
+		titleLbl.Position = UDim2.new(0, 14, 0.5, 0)
+		titleLbl.BackgroundTransparency = 1
+		titleLbl.Text = "SCAN TEXTCHATSERVICE"
+		titleLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+		titleLbl.Font = Enum.Font.GothamBlack
+		titleLbl.TextSize = 13
+		titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+		titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local titleGrad = Instance.new("UIGradient", titleLbl)
+		titleGrad.Rotation = 12
+		titleGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0.00, Color3.fromRGB(98, 108, 132)),
+			ColorSequenceKeypoint.new(0.32, Color3.fromRGB(178, 190, 214)),
+			ColorSequenceKeypoint.new(0.50, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(0.68, Color3.fromRGB(178, 190, 214)),
+			ColorSequenceKeypoint.new(1.00, Color3.fromRGB(98, 108, 132)),
+		})
+
+		local function makeHeaderBtn(txt, rightOffset, hoverTint)
+			local btn = Instance.new("TextButton", header)
+			btn.Size = UDim2.fromOffset(24, 24)
+			btn.AnchorPoint = Vector2.new(1, 0.5)
+			btn.Position = UDim2.new(1, rightOffset, 0.5, 0)
+			btn.BackgroundColor3 = THEME.btnBase
+			btn.Text = txt
+			btn.TextColor3 = THEME.textMain
+			btn.Font = Enum.Font.GothamBold
+			btn.TextSize = 12
+			btn.AutoButtonColor = false
+			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+			local st = Instance.new("UIStroke", btn)
+			st.Color = THEME.strokeDark
+			st.Thickness = 1
+			bindHoverSize(btn, 1.1, 0.9)
+			if hoverTint then
+				btn.MouseEnter:Connect(function()
+					TweenService:Create(btn, TweenInfo.new(0.15), { BackgroundColor3 = hoverTint }):Play()
+				end)
+				btn.MouseLeave:Connect(function()
+					TweenService:Create(btn, TweenInfo.new(0.15), { BackgroundColor3 = THEME.btnBase }):Play()
+				end)
+			end
+			return btn
+		end
+
+		local btnMin = makeHeaderBtn("-", -42, Color3.fromRGB(40, 46, 62))
+		local btnClose = makeHeaderBtn("x", -12, Color3.fromRGB(140, 42, 52))
+
+		-- Body Container
+		local body = Instance.new("Frame", main)
+		body.Name = "Body"
+		body.Size = UDim2.new(1, 0, 1, -42)
+		body.Position = UDim2.fromOffset(0, 42)
+		body.BackgroundTransparency = 1
+
+		-- Tab Bar
+		local tabBar = Instance.new("Frame", body)
+		tabBar.Size = UDim2.new(1, -24, 0, 30)
+		tabBar.Position = UDim2.fromOffset(12, 8)
+		tabBar.BackgroundColor3 = THEME.surface
+		Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 8)
+		local tabStroke = Instance.new("UIStroke", tabBar)
+		tabStroke.Color = THEME.strokeDark
+		tabStroke.Thickness = 1
+
+		local tabLayout = Instance.new("UIListLayout", tabBar)
+		tabLayout.FillDirection = Enum.FillDirection.Horizontal
+		tabLayout.Padding = UDim.new(0, 4)
+		tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+
+		local tabButtons = {}
+		local tabNames = { "Announcement & Chat", "Remote Event" }
+
+		-- Info & Rescan Bar
+		local infoBar = Instance.new("Frame", body)
+		infoBar.Size = UDim2.new(1, -24, 0, 30)
+		infoBar.Position = UDim2.fromOffset(12, 44)
+		infoBar.BackgroundTransparency = 1
+
+		local statusLbl = Instance.new("TextLabel", infoBar)
+		statusLbl.Size = UDim2.new(1, -150, 1, 0)
+		statusLbl.BackgroundTransparency = 1
+		statusLbl.RichText = true
+		statusLbl.Text = "TEMUAN: 0"
+		statusLbl.TextColor3 = THEME.textMain
+		statusLbl.Font = Enum.Font.GothamBold
+		statusLbl.TextSize = 10
+		statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+		statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local rescanBtn = Instance.new("TextButton", infoBar)
+		rescanBtn.Size = UDim2.fromOffset(70, 24)
+		rescanBtn.AnchorPoint = Vector2.new(1, 0.5)
+		rescanBtn.Position = UDim2.new(1, 0, 0.5, 0)
+		rescanBtn.BackgroundColor3 = THEME.btnBase
+		rescanBtn.Text = "RESCAN"
+		rescanBtn.TextColor3 = THEME.textMain
+		rescanBtn.Font = Enum.Font.GothamBold
+		rescanBtn.TextSize = 10
+		rescanBtn.AutoButtonColor = false
+		Instance.new("UICorner", rescanBtn).CornerRadius = UDim.new(0, 6)
+		local rStroke = Instance.new("UIStroke", rescanBtn)
+		rStroke.Color = THEME.strokeDark
+		rStroke.Thickness = 1
+		bindHoverSize(rescanBtn, 1.07, 0.93)
+
+		local reportBtn = Instance.new("TextButton", infoBar)
+		reportBtn.Name = "ReportExperienceBtn"
+		reportBtn.Size = UDim2.fromOffset(68, 24)
+		reportBtn.AnchorPoint = Vector2.new(1, 0.5)
+		reportBtn.Position = UDim2.new(1, -76, 0.5, 0)
+		reportBtn.BackgroundColor3 = THEME.btnBase
+		reportBtn.Text = "REPORT"
+		reportBtn.TextColor3 = THEME.textMain
+		reportBtn.Font = Enum.Font.GothamBold
+		reportBtn.TextSize = 9
+		reportBtn.AutoButtonColor = false
+		Instance.new("UICorner", reportBtn).CornerRadius = UDim.new(0, 6)
+		local reportBtnStroke = Instance.new("UIStroke", reportBtn)
+		reportBtnStroke.Color = THEME.strokeDark
+		reportBtnStroke.Thickness = 1
+		bindHoverSize(reportBtn, 1.07, 0.93)
+
+		-- ==================== [ALDY SECTOR X - ROBLOX REPORT ABUSE ASSIST] ====================
+		local reportModal = Instance.new("Frame", main)
+		reportModal.Name = "RobloxReportGuide"
+		reportModal.AnchorPoint = Vector2.new(0.5, 0.5)
+		reportModal.Position = UDim2.fromScale(0.5, 0.52)
+		reportModal.Size = UDim2.new(0.88, 0, 0.66, 0)
+		reportModal.BackgroundColor3 = THEME.bgMid
+		reportModal.BackgroundTransparency = 0.02
+		reportModal.BorderSizePixel = 0
+		reportModal.Active = true
+		reportModal.Visible = false
+		reportModal.ZIndex = 40
+		Instance.new("UICorner", reportModal).CornerRadius = UDim.new(0, 12)
+		local reportModalStroke = Instance.new("UIStroke", reportModal)
+		reportModalStroke.Color = THEME.shimmerMid
+		reportModalStroke.Transparency = 0.25
+		reportModalStroke.Thickness = 1.2
+
+		local reportTitle = Instance.new("TextLabel", reportModal)
+		reportTitle.Name = "ReportGuideTitle"
+		reportTitle.Position = UDim2.fromOffset(12, 10)
+		reportTitle.Size = UDim2.new(1, -24, 0, 22)
+		reportTitle.BackgroundTransparency = 1
+		reportTitle.Text = "REPORT EXPERIENCE • ROBLOX"
+		reportTitle.TextColor3 = THEME.textMain
+		reportTitle.Font = Enum.Font.GothamBlack
+		reportTitle.TextSize = 11
+		reportTitle.TextXAlignment = Enum.TextXAlignment.Left
+		reportTitle.ZIndex = 41
+
+		local reportBody = Instance.new("TextLabel", reportModal)
+		reportBody.Name = "ReportGuideBody"
+		reportBody.Position = UDim2.fromOffset(12, 38)
+		reportBody.Size = UDim2.new(1, -24, 1, -88)
+		reportBody.BackgroundTransparency = 1
+		reportBody.Text = "PENTING: tombol ini tidak mengirim laporan atau mem-ban experience. Keputusan moderasi dibuat Roblox.\n\nCara melapor: buka menu Roblox (Esc / ikon Roblox) > Report (perisai) > Experience. Pilih alasan yang sesuai, jelaskan bukti, lalu Submit.\n\nLaporkan hanya jika kamu benar-benar melihat percakapan antar-pemain berlangsung di luar TextChatService. Nama RemoteEvent atau RBXGeneral yang tidak ditemukan hanyalah indikasi, bukan bukti. Scan ini hanya memeriksa experience yang sedang kamu mainkan."
+		reportBody.TextColor3 = THEME.textMuted
+		reportBody.Font = Enum.Font.Gotham
+		reportBody.TextSize = 9
+		reportBody.TextWrapped = true
+		reportBody.TextXAlignment = Enum.TextXAlignment.Left
+		reportBody.TextYAlignment = Enum.TextYAlignment.Top
+		reportBody.ZIndex = 41
+
+		local reportDetails = Instance.new("TextLabel", reportModal)
+		reportDetails.Name = "ReportContext"
+		reportDetails.Position = UDim2.new(0, 12, 1, -48)
+		reportDetails.Size = UDim2.new(1, -150, 0, 16)
+		reportDetails.BackgroundTransparency = 1
+		reportDetails.Text = "PlaceId: " .. tostring(game.PlaceId)
+		reportDetails.TextColor3 = THEME.shimmerHi
+		reportDetails.Font = Enum.Font.GothamBold
+		reportDetails.TextSize = 8
+		reportDetails.TextXAlignment = Enum.TextXAlignment.Left
+		reportDetails.TextTruncate = Enum.TextTruncate.AtEnd
+		reportDetails.ZIndex = 41
+
+		local copyReportBtn = Instance.new("TextButton", reportModal)
+		copyReportBtn.Name = "CopyReportContextBtn"
+		copyReportBtn.AnchorPoint = Vector2.new(1, 1)
+		copyReportBtn.Position = UDim2.new(1, -76, 1, -10)
+		copyReportBtn.Size = UDim2.fromOffset(92, 26)
+		copyReportBtn.BackgroundColor3 = THEME.btnBase
+		copyReportBtn.Text = "COPY INFO"
+		copyReportBtn.TextColor3 = THEME.textMain
+		copyReportBtn.Font = Enum.Font.GothamBold
+		copyReportBtn.TextSize = 8
+		copyReportBtn.AutoButtonColor = false
+		copyReportBtn.ZIndex = 42
+		Instance.new("UICorner", copyReportBtn).CornerRadius = UDim.new(0, 6)
+		bindHoverSize(copyReportBtn, 1.06, 0.94)
+
+		local closeReportBtn = Instance.new("TextButton", reportModal)
+		closeReportBtn.Name = "CloseReportGuideBtn"
+		closeReportBtn.AnchorPoint = Vector2.new(1, 1)
+		closeReportBtn.Position = UDim2.new(1, -10, 1, -10)
+		closeReportBtn.Size = UDim2.fromOffset(58, 26)
+		closeReportBtn.BackgroundColor3 = THEME.surfaceSoft
+		closeReportBtn.Text = "TUTUP"
+		closeReportBtn.TextColor3 = THEME.textMain
+		closeReportBtn.Font = Enum.Font.GothamBold
+		closeReportBtn.TextSize = 8
+		closeReportBtn.AutoButtonColor = false
+		closeReportBtn.ZIndex = 42
+		Instance.new("UICorner", closeReportBtn).CornerRadius = UDim.new(0, 6)
+		bindHoverSize(closeReportBtn, 1.06, 0.94)
+
+		reportBtn.Activated:Connect(function()
+			reportModal.Visible = true
+		end)
+		closeReportBtn.Activated:Connect(function()
+			reportModal.Visible = false
+		end)
+		copyReportBtn.Activated:Connect(function()
+			local contextText = lastAuditSummary .. "\n\nRoblox report flow: Menu > Report > Experience. This is context only, not a submitted report."
+			if type(setclipboard) == "function" then
+				copyText(contextText)
+			else
+				reportDetails.Text = "Clipboard tidak tersedia • PlaceId: " .. tostring(game.PlaceId)
+			end
+		end)
+
+		-- Legend Bar
+		local legendLbl = Instance.new("TextLabel", body)
+		legendLbl.Size = UDim2.new(1, -24, 0, 14)
+		legendLbl.Position = UDim2.fromOffset(12, 74)
+		legendLbl.BackgroundTransparency = 1
+		legendLbl.RichText = true
+		legendLbl.Text = '<font color="#37FF00">● Aman</font>   <font color="#FFFF00">● Warning</font>   <font color="#990F0F">● Belum TCS Filter</font>'
+		legendLbl.Font = Enum.Font.GothamMedium
+		legendLbl.TextSize = 9
+		legendLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+		-- Scroll List
+		local scroll = Instance.new("ScrollingFrame", body)
+		scroll.Size = UDim2.new(1, -24, 1, -110)
+		scroll.Position = UDim2.fromOffset(12, 92)
+		scroll.BackgroundTransparency = 1
+		scroll.BorderSizePixel = 0
+		scroll.ScrollBarThickness = 3
+		scroll.ScrollBarImageColor3 = THEME.shimmerMid
+		scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+
+		local scrollPad = Instance.new("UIPadding", scroll)
+		scrollPad.PaddingTop = UDim.new(0, 2)
+		scrollPad.PaddingBottom = UDim.new(0, 6)
+
+		local listLayout = Instance.new("UIListLayout", scroll)
+		listLayout.Padding = UDim.new(0, 7)
+		listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+		-- Resize Grip
+		local resizeGrip = Instance.new("TextButton", main)
+		resizeGrip.Name = "ResizeGrip"
+		resizeGrip.Size = UDim2.fromOffset(18, 18)
+		resizeGrip.AnchorPoint = Vector2.new(1, 1)
+		resizeGrip.Position = UDim2.new(1, -3, 1, -3)
+		resizeGrip.BackgroundTransparency = 1
+		resizeGrip.Text = "◢"
+		resizeGrip.TextColor3 = THEME.shimmerMid
+		resizeGrip.Font = Enum.Font.GothamBold
+		resizeGrip.TextSize = 12
+		resizeGrip.ZIndex = 10
+		bindHoverSize(resizeGrip, 1.18, 0.92)
+
+		local function renderList()
+			for _, child in ipairs(scroll:GetChildren()) do
+				if child:IsA("Frame") then child:Destroy() end
+			end
+
+			for name, btn in pairs(tabButtons) do
+				local isSel = (name == activeTab)
+				TweenService:Create(btn, TweenInfo.new(0.15), {
+					BackgroundColor3 = isSel and THEME.tabActive or THEME.surface,
+					TextColor3 = isSel and THEME.textMain or THEME.textMuted,
+				}):Play()
+			end
+
+			local items, counts
+			if activeTab == "Announcement & Chat" then
+				items, counts = scanAnnouncementAndChat()
+			else
+				items, counts = scanTCSRemoteEvents()
+			end
+
+			statusLbl.Text = string.format(
+				'TEMUAN: %d • <font color="#FFFF00">W:%d</font> • <font color="#990F0F">NO-TCS:%d</font>',
+				#items, counts.warn, counts.red
+			)
+			local findingLines = {}
+			for index, item in ipairs(items) do
+				if index <= 8 then
+					table.insert(findingLines, "- " .. tostring(item.tag) .. ": " .. tostring(item.title) .. " | " .. tostring(item.desc))
+				end
+			end
+			lastAuditSummary = table.concat({
+				"ROBLOX EXPERIENCE AUDIT CONTEXT (NOT A MODERATION DECISION)",
+				"Experience: " .. tostring(game.Name),
+				"PlaceId: " .. tostring(game.PlaceId),
+				"GameId: " .. tostring(game.GameId),
+				"Audit tab: " .. tostring(activeTab),
+				"Findings: " .. tostring(#items),
+				"Warnings: " .. tostring(counts.warn),
+				"Red markers: " .. tostring(counts.red),
+				table.concat(findingLines, "\n"),
+				"Note: client-side scan only; remote names and missing default channels are not proof of player-to-player chat outside TextChatService."
+			}, "\n")
+			if reportDetails and reportDetails.Parent then
+				reportDetails.Text = "PlaceId: " .. tostring(game.PlaceId) .. " • " .. tostring(#items) .. " temuan"
+			end
+
+			for _, item in ipairs(items) do
+				local card = Instance.new("Frame", scroll)
+				card.Size = UDim2.new(1, -4, 0, 0)
+				card.AutomaticSize = Enum.AutomaticSize.Y
+				card.BackgroundColor3 = THEME.surface
+				card.BorderSizePixel = 0
+				Instance.new("UICorner", card).CornerRadius = UDim.new(0, 9)
+
+				local cStroke = Instance.new("UIStroke", card)
+				cStroke.Color = THEME.strokeDark
+				cStroke.Thickness = 1
+				cStroke.Transparency = 0.45
+
+				local pad = Instance.new("UIPadding", card)
+				pad.PaddingTop = UDim.new(0, 8)
+				pad.PaddingBottom = UDim.new(0, 8)
+				pad.PaddingLeft = UDim.new(0, 14)
+				pad.PaddingRight = UDim.new(0, 10)
+
+				local bar = Instance.new("Frame", card)
+				bar.Size = UDim2.new(0, 3, 1, 0)
+				bar.Position = UDim2.fromOffset(-8, 0)
+				bar.BackgroundColor3 = item.color
+				bar.BorderSizePixel = 0
+				Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+				local content = Instance.new("Frame", card)
+				content.Size = UDim2.new(1, item.copyable and -52 or 0, 0, 0)
+				content.AutomaticSize = Enum.AutomaticSize.Y
+				content.BackgroundTransparency = 1
+
+				local cl = Instance.new("UIListLayout", content)
+				cl.Padding = UDim.new(0, 2)
+
+				local tLbl = Instance.new("TextLabel", content)
+				tLbl.Size = UDim2.new(1, 0, 0, 15)
+				tLbl.BackgroundTransparency = 1
+				tLbl.Text = string.format("[%s] %s", item.tag, item.title)
+				tLbl.TextColor3 = THEME.textMain
+				tLbl.Font = Enum.Font.GothamBold
+				tLbl.TextSize = 11
+				tLbl.TextXAlignment = Enum.TextXAlignment.Left
+				tLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+				local dLbl = Instance.new("TextLabel", content)
+				dLbl.Size = UDim2.new(1, 0, 0, 0)
+				dLbl.AutomaticSize = Enum.AutomaticSize.Y
+				dLbl.BackgroundTransparency = 1
+				dLbl.Text = item.desc
+				dLbl.TextColor3 = THEME.textMuted
+				dLbl.Font = Enum.Font.Gotham
+				dLbl.TextSize = 10
+				dLbl.TextWrapped = true
+				dLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+				if item.copyable then
+					local cp = Instance.new("TextButton", card)
+					cp.Size = UDim2.fromOffset(44, 22)
+					cp.AnchorPoint = Vector2.new(1, 0.5)
+					cp.Position = UDim2.new(1, 0, 0.5, 0)
+					cp.BackgroundColor3 = THEME.btnBase
+					cp.Text = "COPY"
+					cp.TextColor3 = THEME.textMain
+					cp.Font = Enum.Font.GothamBold
+					cp.TextSize = 9
+					cp.AutoButtonColor = false
+					Instance.new("UICorner", cp).CornerRadius = UDim.new(0, 6)
+					local cpStroke = Instance.new("UIStroke", cp)
+					cpStroke.Color = THEME.strokeDark
+					cpStroke.Thickness = 1
+					bindHoverSize(cp, 1.08, 0.92)
+					cp.MouseButton1Click:Connect(function()
+						copyText(item.copyable)
+					end)
+				end
+			end
+		end
+
+		for _, name in ipairs(tabNames) do
+			local tb = Instance.new("TextButton", tabBar)
+			tb.Size = UDim2.new(0.485, 0, 0, 22)
+			tb.BackgroundColor3 = THEME.surface
+			tb.Text = name
+			tb.TextColor3 = THEME.textMuted
+			tb.Font = Enum.Font.GothamBold
+			tb.TextSize = 10
+			tb.AutoButtonColor = false
+			Instance.new("UICorner", tb).CornerRadius = UDim.new(0, 6)
+			bindHoverSize(tb, 1.04, 0.95)
+			tb.MouseButton1Click:Connect(function()
+				activeTab = name
+				renderList()
+			end)
+			tabButtons[name] = tb
+		end
+
+		-- HEADER DRAG
+		local dragging = false
+		local dragStart, startPos
+
+		header.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = main.Position
+			end
+		end)
+
+		-- RESIZE MENU
+		local resizing = false
+		local resizeStart, startAbsSize, startPosRes
+
+		resizeGrip.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				resizing = true
+				resizeStart = input.Position
+				startAbsSize = main.AbsoluteSize
+				startPosRes = main.Position
+			end
+		end)
+
+		track(UserInputService.InputChanged:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			local cam = Workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+			if vp.X <= 0 or vp.Y <= 0 then return end
+
+			if dragging then
+				local delta = input.Position - dragStart
+				main.Position = UDim2.fromScale(
+					startPos.X.Scale + (delta.X / vp.X),
+					startPos.Y.Scale + (delta.Y / vp.Y)
+				)
+			elseif resizing then
+				local delta = input.Position - resizeStart
+				local newW = math.clamp(startAbsSize.X + delta.X, sizeConstraint.MinSize.X, sizeConstraint.MaxSize.X)
+				local newH = math.clamp(startAbsSize.Y + delta.Y, sizeConstraint.MinSize.Y, sizeConstraint.MaxSize.Y)
+				local diffW = newW - startAbsSize.X
+				local diffH = newH - startAbsSize.Y
+
+				main.Size = UDim2.fromScale(newW / vp.X, newH / vp.Y)
+				main.Position = UDim2.fromScale(
+					startPosRes.X.Scale + (diffW * 0.5 / vp.X),
+					startPosRes.Y.Scale + (diffH * 0.5 / vp.Y)
+				)
+			end
+		end))
+
+		track(UserInputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+				resizing = false
+			end
+		end))
+
+		-- MINIMIZE MENU
+		local minimized = false
+		local savedSize = main.Size
+		local savedPos = main.Position
+
+		btnMin.MouseButton1Click:Connect(function()
+			local cam = Workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+			minimized = not minimized
+
+			if minimized then
+				savedSize = main.Size
+				savedPos = main.Position
+				local minScaleY = 44 / vp.Y
+				local shiftY = (savedSize.Y.Scale - minScaleY) * 0.5
+
+				body.Visible = false
+				headerDivider.Visible = false
+				resizeGrip.Visible = false
+				sizeConstraint.MinSize = Vector2.new(200, 44)
+				btnMin.Text = "+"
+
+				TweenService:Create(main, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+					Size = UDim2.fromScale(savedSize.X.Scale, minScaleY),
+					Position = UDim2.fromScale(savedPos.X.Scale, savedPos.Y.Scale - shiftY),
+				}):Play()
+			else
+				sizeConstraint.MinSize = Vector2.new(200, 180)
+				btnMin.Text = "-"
+
+				local tw = TweenService:Create(main, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+					Size = savedSize,
+					Position = savedPos,
+				})
+				tw:Play()
+				tw.Completed:Connect(function()
+					if not minimized and body and body.Parent then
+						body.Visible = true
+						headerDivider.Visible = true
+						resizeGrip.Visible = true
+					end
+				end)
+			end
+		end)
+
+		-- CLOSE MENU (Zoom Out)
+		local closing = false
+		local function closeWithZoomOut()
+			if closing then return end
+			closing = true
+			local tw = TweenService:Create(zoomScale, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+				Scale = 0.72,
+			})
+			tw:Play()
+			tw.Completed:Connect(function()
+				for _, c in ipairs(conns) do
+					pcall(function() c:Disconnect() end)
+				end
+				if gui and gui.Parent then gui:Destroy() end
+			end)
+		end
+
+		btnClose.MouseButton1Click:Connect(closeWithZoomOut)
+		closeEvent.Event:Connect(closeWithZoomOut)
+
+		-- ANIMASI SHIMMER OBSIDIAN (Border + Garis Atas + Judul Header)
+		local elapsed = 0
+		track(RunService.Heartbeat:Connect(function(dt)
+			if not main or not main.Parent then return end
+			elapsed += dt
+			strokeGrad.Rotation = (elapsed * 42) % 360
+			lineGrad.Offset = Vector2.new(-1 + ((elapsed * 0.55) % 2), 0)
+			titleGrad.Offset = Vector2.new(-0.85 + ((elapsed * 0.65) % 1.7), 0)
+		end))
+
+		gui.Destroying:Connect(function()
+			for _, c in ipairs(conns) do
+				pcall(function() c:Disconnect() end)
+			end
+		end)
+
+	    if applyShinyStyleToMenu then applyShinyStyleToMenu(gui, "TextChatAudit") end
+		rescanBtn.MouseButton1Click:Connect(renderList)
+		renderList()
+
+		-- Animasi Masuk (Zoom In)
+		TweenService:Create(zoomScale, TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			Scale = 1,
+		}):Play()
+	end
+
+	SXState.openTextChatAudit = openTextChatAudit
+end
+
+-- ==================== [ALDY SECTOR X - SCRIPTBLOX HUB] ====================
+local function launchScriptBloxHub()
+	local existing = getStealthGui("AldyScriptBloxHub")
+	if existing then
+		existing:Destroy()
+		if notify then notify("SCRIPTBLOX HUB CLOSED.", "success") end
+		return
+	end
+
+	local HttpService = game:GetService("HttpService")
+	local setclipboardFn = rawget(_G, "setclipboard") or setclipboard or toclipboard
+	local writefileFn = rawget(_G, "writefile") or writefile
+	local readfileFn = rawget(_G, "readfile") or readfile
+	local isfileFn = rawget(_G, "isfile") or isfile
+	local makefolderFn = rawget(_G, "makefolder") or makefolder
+	local isfolderFn = rawget(_G, "isfolder") or isfolder
+	local getcustomassetFn = rawget(_G, "getcustomasset") or getcustomasset or getsynasset
+
+	local CONFIG = {
+		DEFAULT_SIZE = UDim2.fromScale(0.214, 0.431),
+		DEFAULT_POS = UDim2.fromScale(0.5, 0.5),
+		MIN_WINDOW_PX = Vector2.new(220, 220),
+		MAX_WINDOW_PX = Vector2.new(960, 680),
+		MAX_PER_PAGE = 20,
+		HEART_ICON = "rbxassetid://140425645025190",
+		FAV_FILE = "AldyScriptBloxFavorites.json",
+	}
+
+	local THEME = {
+		BG = Color3.fromRGB(10, 10, 12),
+		HEADER = Color3.fromRGB(16, 16, 20),
+		PANEL = Color3.fromRGB(24, 24, 29),
+		PANEL2 = Color3.fromRGB(32, 32, 39),
+		ACTIVE = Color3.fromRGB(46, 48, 60),
+		ACCENT = Color3.fromRGB(245, 248, 255),
+		TEXT = Color3.fromRGB(242, 244, 248),
+		MUTED = Color3.fromRGB(150, 155, 168),
+		GREEN = Color3.fromRGB(110, 235, 165),
+		AMBER = Color3.fromRGB(255, 196, 92),
+		RED = Color3.fromRGB(235, 95, 110),
+		HEART_RED = Color3.fromRGB(255, 55, 85),
+		HEART_WHITE = Color3.fromRGB(255, 255, 255),
+		CYAN = Color3.fromRGB(110, 195, 255),
+	}
+
+	local ShimmerEntries, Connections = {}, {}
+	local Closed, Closing = false, false
+	local State = { page = 1, totalPages = 1, query = "", mode = "all", loading = false }
+	local Favorites = {}
+
+	local function track(conn)
+		table.insert(Connections, conn)
+		return conn
+	end
+
+	local function getScriptId(item)
+		if item._id and tostring(item._id) ~= "" then return tostring(item._id) end
+		local t = tostring(item.title or "Untitled")
+		local g = (type(item.game) == "table" and tostring(item.game.name or "")) or "Universal"
+		return t .. "::" .. g
+	end
+
+	local function loadFavorites()
+		if type(isfileFn) == "function" and type(readfileFn) == "function" then
+			pcall(function()
+				if isfileFn(CONFIG.FAV_FILE) then
+					local decoded = HttpService:JSONDecode(readfileFn(CONFIG.FAV_FILE))
+					if type(decoded) == "table" then Favorites = decoded end
+				end
+			end)
+		end
+	end
+
+	local function saveFavorites()
+		if type(writefileFn) == "function" then
+			pcall(function()
+				writefileFn(CONFIG.FAV_FILE, HttpService:JSONEncode(Favorites))
+			end)
+		end
+	end
+
+	loadFavorites()
+
+	local function create(className, props, parent)
+		local obj = sxCreateUiInstance(className, (props and props.Name), (props and props.DisplayOrder))
+		if not obj then return nil end
+		for k, v in pairs(props or {}) do sxApplySurfaceRootProperty(obj, k, v) end
+		if not sxIsSurfaceRoot(obj) then obj.Parent = parent end
+		return obj
+	end
+
+	local function round(obj, radius)
+		return create("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, obj)
+	end
+
+	local function outline(obj, color, thickness, transparency)
+		return create("UIStroke", {
+			Color = color or THEME.ACCENT,
+			Thickness = thickness or 1.2,
+			Transparency = transparency or 0.25,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, obj)
+	end
+
+	local function addShimmer(target, speed, transPeak)
+		local grad = Instance.new("UIGradient")
+		grad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(95, 95, 105)),
+			ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(210, 235, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(95, 95, 105)),
+		})
+		grad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.25),
+			NumberSequenceKeypoint.new(0.5, transPeak or 0.02),
+			NumberSequenceKeypoint.new(1, 0.25),
+		})
+		grad.Rotation = 25
+		grad.Parent = target
+		table.insert(ShimmerEntries, { grad = grad, speed = speed or 1.6, phase = math.random() * 6.28 })
+		return grad
+	end
+
+	local function applyBindableHoverSize(btn, hoverScale, pressScale)
+		local hScale, pScale = hoverScale or 1.04, pressScale or 0.95
+		local btnScale = btn:FindFirstChildOfClass("UIScale") or create("UIScale", { Scale = 1 }, btn)
+		local bindable = create("BindableEvent", { Name = "BindableHoverSize" }, btn)
+		local isHovering, isPressing, activeTween = false, false, nil
+
+		local function tweenScale(targetScale)
+			if activeTween then activeTween:Cancel() end
+			activeTween = TweenService:Create(btnScale, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = targetScale })
+			activeTween:Play()
+		end
+
+		bindable.Event:Connect(function(modeOrScale)
+			if typeof(modeOrScale) == "number" then tweenScale(modeOrScale)
+			elseif modeOrScale == "Enter" then isHovering = true; if not isPressing then tweenScale(hScale) end
+			elseif modeOrScale == "Leave" then isHovering = false; isPressing = false; tweenScale(1)
+			elseif modeOrScale == "Press" then isPressing = true; tweenScale(pScale)
+			elseif modeOrScale == "Release" then isPressing = false; tweenScale(isHovering and hScale or 1) end
+		end)
+
+		btn.MouseEnter:Connect(function() bindable:Fire("Enter") end)
+		btn.MouseLeave:Connect(function() bindable:Fire("Leave") end)
+		btn.MouseButton1Down:Connect(function() bindable:Fire("Press") end)
+		btn.MouseButton1Up:Connect(function() bindable:Fire("Release") end)
+		return bindable
+	end
+
+	local function makeButton(parent, text, size, position, textColor)
+		local btn = create("TextButton", {
+			Size = size or UDim2.new(1, 0, 0, 26),
+			Position = position or UDim2.new(),
+			BackgroundColor3 = THEME.PANEL2,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = textColor or THEME.TEXT,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+		}, parent)
+		round(btn, 7)
+		applyBindableHoverSize(btn, 1.03, 0.95)
+		return btn
+	end
+
+	local function httpGet(url)
+		local reqFn = rawget(_G, "request") or rawget(_G, "http_request") or (http and http.request) or (syn and syn.request)
+		if type(reqFn) == "function" then
+			local ok, res = pcall(reqFn, { Url = url, Method = "GET", Headers = { ["Accept"] = "application/json" } })
+			if ok and type(res) == "table" and type(res.Body) == "string" and #res.Body > 0 then
+				return true, res.Body
+			end
+		end
+		local ok2, body = pcall(function() return game:HttpGet(url) end)
+		if ok2 and type(body) == "string" and #body > 0 then return true, body end
+		return false, "Gagal mengambil data (Executor tidak mendukung HTTP GET)"
+	end
+
+	local GUI = sxCreateSurfaceRoot()
+	GUI.Name = "AldyScriptBloxHub"
+	stealthProtectGui(GUI, "AldyScriptBloxHub")
+
+	local Main = create("Frame", {
+		Name = "Main",
+		Size = CONFIG.DEFAULT_SIZE,
+		Position = CONFIG.DEFAULT_POS,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = THEME.BG,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+	}, GUI)
+    if attachMenuBg then attachMenuBg(Main, "AldyScriptBloxHub", true) end
+	round(Main, 14)
+	addShimmer(outline(Main, THEME.ACCENT, 1.6, 0.1), 1.6, 0.0)
+
+	local MainZoom = create("UIScale", { Name = "ZoomScale", Scale = 0.65 }, Main)
+	local SizeConstraint = create("UISizeConstraint", { MinSize = CONFIG.MIN_WINDOW_PX, MaxSize = CONFIG.MAX_WINDOW_PX }, Main)
+
+	local Header = create("Frame", {
+		Name = "Header", Size = UDim2.new(1, 0, 0, 34),
+		BackgroundColor3 = THEME.HEADER, BorderSizePixel = 0, Active = true, ZIndex = 20,
+	}, Main)
+	round(Header, 14)
+	create("Frame", { Position = UDim2.new(0, 0, 1, -10), Size = UDim2.new(1, 0, 0, 10), BackgroundColor3 = THEME.HEADER, BorderSizePixel = 0, ZIndex = 20 }, Header)
+
+	local TitleLabel = create("TextLabel", {
+		Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -66, 1, 0),
+		BackgroundTransparency = 1, Text = "◆ SCRIPTBLOX HUB", TextColor3 = THEME.ACCENT,
+		TextSize = 11, Font = Enum.Font.GothamBlack, TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 21,
+	}, Header)
+	addShimmer(TitleLabel, 1.9, 0.0)
+
+	local MinButton = makeButton(Header, "−", UDim2.fromOffset(19, 19), UDim2.new(1, -28, 0.5, 0), THEME.ACCENT)
+	MinButton.AnchorPoint = Vector2.new(1, 0.5); MinButton.TextSize = 12; MinButton.ZIndex = 22
+	addShimmer(outline(MinButton, THEME.ACCENT, 1, 0.25), 1.6, 0.0)
+
+	local CloseButton = makeButton(Header, "×", UDim2.fromOffset(19, 19), UDim2.new(1, -6, 0.5, 0), THEME.TEXT)
+	CloseButton.AnchorPoint = Vector2.new(1, 0.5); CloseButton.TextSize = 12; CloseButton.ZIndex = 22
+	addShimmer(outline(CloseButton, THEME.ACCENT, 1, 0.25), 1.6, 0.0)
+
+	local ResizeHandle = makeButton(Main, "◢", UDim2.fromOffset(20, 20), UDim2.new(1, -2, 1, -2), THEME.ACCENT)
+	ResizeHandle.AnchorPoint = Vector2.new(1, 1); ResizeHandle.TextSize = 11; ResizeHandle.ZIndex = 30
+
+	local Body = create("Frame", { Name = "Body", Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36), BackgroundTransparency = 1 }, Main)
+
+	local SearchRow = create("Frame", { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 28), BackgroundTransparency = 1 }, Body)
+	local SearchBox = create("TextBox", {
+		Size = UDim2.new(1, -62, 1, 0), BackgroundColor3 = THEME.PANEL, BorderSizePixel = 0,
+		PlaceholderText = "Cari script di ScriptBlox...", PlaceholderColor3 = THEME.MUTED,
+		Text = "", TextColor3 = THEME.TEXT, TextSize = 10, Font = Enum.Font.Gotham,
+		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
+	}, SearchRow)
+	round(SearchBox, 7); outline(SearchBox, THEME.ACCENT, 1, 0.75)
+	create("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, SearchBox)
+	local SearchBtn = makeButton(SearchRow, "CARI", UDim2.fromOffset(56, 28), UDim2.new(1, -56, 0, 0), THEME.ACCENT)
+
+	local FilterRow = create("Frame", { Position = UDim2.fromOffset(10, 40), Size = UDim2.new(1, -20, 0, 22), BackgroundTransparency = 1 }, Body)
+	create("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, FilterRow)
+	local FilterAllBtn = makeButton(FilterRow, "SEMUA", UDim2.new(0.25, -3, 1, 0), nil, THEME.ACCENT); FilterAllBtn.TextSize = 8
+	local FilterFreeBtn = makeButton(FilterRow, "FREE", UDim2.new(0.25, -3, 1, 0), nil, THEME.MUTED); FilterFreeBtn.TextSize = 8
+	local FilterUnivBtn = makeButton(FilterRow, "UNIVERSAL", UDim2.new(0.25, -3, 1, 0), nil, THEME.MUTED); FilterUnivBtn.TextSize = 8
+	local FilterFavBtn = makeButton(FilterRow, "FAVORITE", UDim2.new(0.25, -3, 1, 0), nil, THEME.MUTED); FilterFavBtn.TextSize = 8
+
+	local StatusLabel = create("TextLabel", {
+		Position = UDim2.fromOffset(10, 66), Size = UDim2.new(1, -20, 0, 16),
+		BackgroundTransparency = 1, Text = "Memuat script dari ScriptBlox...", TextColor3 = THEME.MUTED,
+		TextSize = 9, Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, Body)
+
+	local ListFrame = create("ScrollingFrame", {
+		Name = "ScriptList", Position = UDim2.fromOffset(10, 86), Size = UDim2.new(1, -20, 1, -124),
+		BackgroundColor3 = THEME.PANEL, BorderSizePixel = 0, ScrollBarThickness = 3,
+		ScrollBarImageColor3 = THEME.ACCENT, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, Body)
+	round(ListFrame, 9); outline(ListFrame, THEME.ACCENT, 1, 0.8)
+	create("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, ListFrame)
+	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, ListFrame)
+
+	local Footer = create("Frame", { Position = UDim2.new(0, 10, 1, -32), Size = UDim2.new(1, -34, 0, 24), BackgroundTransparency = 1 }, Body)
+	local PrevBtn = makeButton(Footer, "< PREV", UDim2.fromOffset(56, 24), UDim2.new(0, 0, 0, 0), THEME.TEXT); PrevBtn.TextSize = 9
+	local PageLabel = create("TextLabel", { Position = UDim2.fromOffset(60, 0), Size = UDim2.new(1, -120, 1, 0), BackgroundTransparency = 1, Text = "Page 1 / 1", TextColor3 = THEME.MUTED, TextSize = 9, Font = Enum.Font.GothamBold }, Footer)
+	local NextBtn = makeButton(Footer, "NEXT >", UDim2.fromOffset(56, 24), UDim2.new(1, -56, 0, 0), THEME.TEXT); NextBtn.TextSize = 9
+
+	local fetchScripts
+	local function setStatus(msg, color)
+		if StatusLabel and StatusLabel.Parent then StatusLabel.Text = msg; StatusLabel.TextColor3 = color or THEME.MUTED end
+	end
+
+	local function updateFilterButtons()
+		FilterAllBtn.BackgroundColor3 = State.mode == "all" and THEME.ACTIVE or THEME.PANEL2; FilterAllBtn.TextColor3 = State.mode == "all" and THEME.ACCENT or THEME.MUTED
+		FilterFreeBtn.BackgroundColor3 = State.mode == "free" and THEME.ACTIVE or THEME.PANEL2; FilterFreeBtn.TextColor3 = State.mode == "free" and THEME.ACCENT or THEME.MUTED
+		FilterUnivBtn.BackgroundColor3 = State.mode == "universal" and THEME.ACTIVE or THEME.PANEL2; FilterUnivBtn.TextColor3 = State.mode == "universal" and THEME.ACCENT or THEME.MUTED
+		FilterFavBtn.BackgroundColor3 = State.mode == "favorite" and THEME.ACTIVE or THEME.PANEL2; FilterFavBtn.TextColor3 = State.mode == "favorite" and THEME.HEART_RED or THEME.MUTED
+	end
+
+	local function clearList()
+		for _, child in ipairs(ListFrame:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
+		ListFrame.CanvasPosition = Vector2.new(0, 0)
+	end
+
+	local THUMB_CACHE = {}
+	local THUMB_DIR = "AldyScriptBloxThumbs"
+	if type(makefolderFn) == "function" and type(isfolderFn) == "function" then
+		pcall(function() if not isfolderFn(THUMB_DIR) then makefolderFn(THUMB_DIR) end end)
+	end
+
+	local function loadCardThumbnail(imgLabel, item)
+		local gameData = type(item.game) == "table" and item.game or {}
+		local gameId = tonumber(gameData.gameId)
+		local rawUrl = item.image or gameData.imageUrl
+		if gameId and gameId > 0 then
+			imgLabel.Image = "rbxthumb://type=Asset&id=" .. tostring(gameId) .. "&w=768&h=432"
+			return
+		end
+		if type(rawUrl) ~= "string" or rawUrl == "" then return end
+		if type(getcustomassetFn) ~= "function" or type(writefileFn) ~= "function" then return end
+		local fullUrl = string.sub(rawUrl, 1, 1) == "/" and ("https://scriptblox.com" .. rawUrl) or rawUrl
+		if THUMB_CACHE[fullUrl] then imgLabel.Image = THUMB_CACHE[fullUrl]; return end
+
+		task.spawn(function()
+			local safeName = string.gsub(fullUrl, "[^%w]", "_")
+			if #safeName > 48 then safeName = string.sub(safeName, -48) end
+			local filePath = THUMB_DIR .. "/" .. safeName .. ".png"
+			local ready = (type(isfileFn) == "function" and pcall(isfileFn, filePath) and isfileFn(filePath))
+			if not ready then
+				local ok, bytes = httpGet(fullUrl)
+				if ok and type(bytes) == "string" and #bytes > 100 then pcall(writefileFn, filePath, bytes); ready = true end
+			end
+			if ready and imgLabel and imgLabel.Parent then
+				local okAsset, assetId = pcall(getcustomassetFn, filePath)
+				if okAsset and assetId then THUMB_CACHE[fullUrl] = assetId; imgLabel.Image = assetId end
+			end
+		end)
+	end
+
+	local function createScriptCard(item, order)
+		local id = getScriptId(item)
+		local title = tostring(item.title or "Untitled Script")
+		local gameName = (type(item.game) == "table" and item.game.name) or "Universal"
+		local scriptCode = tostring(item.script or "")
+		local isVerified = item.verified == true
+		local hasKey = item.key == true
+		local views = tonumber(item.views) or 0
+
+		local card = create("Frame", { Size = UDim2.new(1, 0, 0, 185), BackgroundColor3 = THEME.PANEL2, BorderSizePixel = 0, ClipsDescendants = true, LayoutOrder = order }, ListFrame)
+		round(card, 10); outline(card, THEME.ACCENT, 1, 0.7)
+
+		local thumbBG = create("ImageLabel", { Name = "ThumbBG", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "", ImageTransparency = 0.04, ScaleType = Enum.ScaleType.Crop, ZIndex = 1 }, card)
+		round(thumbBG, 10); loadCardThumbnail(thumbBG, item)
+
+		local overlay = create("Frame", { Name = "DarkOverlay", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(8, 8, 12), BackgroundTransparency = 0, BorderSizePixel = 0, ZIndex = 2 }, card)
+		round(overlay, 10)
+		local ovGrad = Instance.new("UIGradient")
+		ovGrad.Rotation = 90
+		ovGrad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0.0, 1.0), NumberSequenceKeypoint.new(0.55, 0.85),
+			NumberSequenceKeypoint.new(0.78, 0.25), NumberSequenceKeypoint.new(1.0, 0.02),
+		})
+		ovGrad.Parent = overlay
+
+		local isFav = Favorites[id] ~= nil
+		local favBtn = create("ImageButton", {
+			Name = "FavoriteButton", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 8),
+			Size = UDim2.fromOffset(26, 26), BackgroundColor3 = THEME.BG, BackgroundTransparency = 0.25,
+			BorderSizePixel = 0, Image = CONFIG.HEART_ICON, ImageColor3 = isFav and THEME.HEART_RED or THEME.HEART_WHITE,
+			ScaleType = Enum.ScaleType.Fit, AutoButtonColor = false, ZIndex = 5,
+		}, card)
+		round(favBtn, 8); outline(favBtn, THEME.ACCENT, 1, 0.6)
+		create("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, favBtn)
+		applyBindableHoverSize(favBtn, 1.12, 0.9)
+
+		favBtn.MouseButton1Click:Connect(function()
+			if Favorites[id] then
+				Favorites[id] = nil; favBtn.ImageColor3 = THEME.HEART_WHITE; saveFavorites()
+				setStatus("Dihapus dari Favorite: " .. title, THEME.AMBER)
+				if State.mode == "favorite" then fetchScripts(State.page) end
+			else
+				Favorites[id] = {
+					_id = id, title = title, script = scriptCode, verified = isVerified, key = hasKey, views = views, image = item.image,
+					game = type(item.game) == "table" and { name = item.game.name, gameId = item.game.gameId, imageUrl = item.game.imageUrl } or { name = "Universal" },
+				}
+				favBtn.ImageColor3 = THEME.HEART_RED; saveFavorites()
+				setStatus("Ditambahkan ke Favorite: " .. title, THEME.GREEN)
+			end
+		end)
+
+		create("TextLabel", {
+			Position = UDim2.new(0, 10, 1, -66), Size = UDim2.new(1, -20, 0, 18), BackgroundTransparency = 1,
+			Text = title, TextColor3 = THEME.TEXT, TextSize = 12, Font = Enum.Font.GothamBold,
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 3,
+		}, card)
+
+		local tagParts = { gameName }
+		if isVerified then table.insert(tagParts, "✓ Verified") end
+		table.insert(tagParts, hasKey and "🔑 Key" or "No Key")
+		table.insert(tagParts, tostring(views) .. " views")
+		create("TextLabel", {
+			Position = UDim2.new(0, 10, 1, -47), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1,
+			Text = table.concat(tagParts, " • "), TextColor3 = isVerified and THEME.CYAN or THEME.MUTED,
+			TextSize = 9, Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 3,
+		}, card)
+
+		local execBtn = makeButton(card, "EXECUTE", UDim2.new(0.5, -13, 0, 24), UDim2.new(0, 10, 1, -30), THEME.GREEN)
+		execBtn.BackgroundColor3 = THEME.BG; execBtn.BackgroundTransparency = 0.1; execBtn.TextSize = 10; execBtn.ZIndex = 4
+
+		local copyBtn = makeButton(card, "COPY", UDim2.new(0.5, -13, 0, 24), UDim2.new(0.5, 3, 1, -30), THEME.ACCENT)
+		copyBtn.BackgroundColor3 = THEME.BG; copyBtn.BackgroundTransparency = 0.1; copyBtn.TextSize = 10; copyBtn.ZIndex = 4
+
+		execBtn.MouseButton1Click:Connect(function()
+			if scriptCode == "" then setStatus("Script kosong.", THEME.RED); return end
+			setStatus("Menjalankan: " .. title, THEME.AMBER)
+			task.spawn(function()
+				local fn, compileErr = loadstring(scriptCode)
+				if not fn then setStatus("Compile Error: " .. tostring(compileErr), THEME.RED); return end
+				local ok, runErr = pcall(fn)
+				if ok then setStatus("Berhasil dijalankan: " .. title, THEME.GREEN)
+				else setStatus("Runtime Error: " .. tostring(runErr), THEME.RED) end
+			end)
+		end)
+
+		copyBtn.MouseButton1Click:Connect(function()
+			if scriptCode == "" then setStatus("Script kosong.", THEME.RED); return end
+			if type(setclipboardFn) == "function" then pcall(setclipboardFn, scriptCode); setStatus("Disalin: " .. title, THEME.GREEN)
+			else setStatus("Executor tidak mendukung setclipboard.", THEME.AMBER) end
+		end)
+	end
+
+	fetchScripts = function(pageNum)
+		if State.loading or Closed then return end
+		State.loading = true; State.page = math.max(1, pageNum or 1); clearList()
+
+		if State.mode == "favorite" then
+			local q = string.lower(State.query:match("^%s*(.-)%s*$") or "")
+			local favList = {}
+			for _, item in pairs(Favorites) do
+				local tL = string.lower(tostring(item.title or ""))
+				local gL = string.lower((type(item.game) == "table" and tostring(item.game.name or "")) or "")
+				if q == "" or string.find(tL, q, 1, true) or string.find(gL, q, 1, true) then table.insert(favList, item) end
+			end
+			table.sort(favList, function(a, b) return tostring(a.title or "") < tostring(b.title or "") end)
+			local total = #favList
+			State.totalPages = math.max(1, math.ceil(total / CONFIG.MAX_PER_PAGE))
+			State.page = math.clamp(State.page, 1, State.totalPages)
+			PageLabel.Text = "Page " .. tostring(State.page) .. " / " .. tostring(State.totalPages)
+			if total == 0 then
+				create("TextLabel", { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, Text = "Belum ada script Favorite.\nKlik ikon love di pojok kanan atas card.", TextColor3 = THEME.MUTED, TextSize = 10, Font = Enum.Font.GothamMedium }, ListFrame)
+				setStatus("0 script Favorite.", THEME.AMBER)
+			else
+				local sIdx, eIdx = (State.page - 1) * CONFIG.MAX_PER_PAGE + 1, math.min(total, State.page * CONFIG.MAX_PER_PAGE)
+				for i = sIdx, eIdx do createScriptCard(favList[i], i) end
+				setStatus("Menampilkan " .. tostring(eIdx - sIdx + 1) .. " dari " .. tostring(total) .. " Favorite", THEME.GREEN)
+			end
+			State.loading = false; return
+		end
+
+		setStatus("Mengambil data ScriptBlox (Page " .. tostring(State.page) .. ")...", THEME.AMBER)
+		task.spawn(function()
+			local q = State.query:match("^%s*(.-)%s*$") or ""
+			local url = q ~= ""
+				and ("https://scriptblox.com/api/script/search?q=" .. HttpService:UrlEncode(q) .. "&page=" .. tostring(State.page) .. "&max=" .. tostring(CONFIG.MAX_PER_PAGE))
+				or ("https://scriptblox.com/api/script/fetch?page=" .. tostring(State.page) .. "&max=" .. tostring(CONFIG.MAX_PER_PAGE))
+			if State.mode == "free" then url = url .. "&mode=free" elseif State.mode == "universal" then url = url .. "&universal=1" end
+
+			local ok, raw = httpGet(url)
+			if Closed then State.loading = false; return end
+			if not ok then setStatus(tostring(raw), THEME.RED); State.loading = false; return end
+			local decOk, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+			if not decOk or type(decoded) ~= "table" or type(decoded.result) ~= "table" then setStatus("Gagal membaca JSON.", THEME.RED); State.loading = false; return end
+
+			local scripts = decoded.result.scripts or {}
+			State.totalPages = tonumber(decoded.result.totalPages) or 1
+			PageLabel.Text = "Page " .. tostring(State.page) .. " / " .. tostring(State.totalPages)
+			if #scripts == 0 then
+				create("TextLabel", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Text = "Tidak ada script ditemukan.", TextColor3 = THEME.MUTED, TextSize = 10, Font = Enum.Font.GothamMedium }, ListFrame)
+				setStatus("0 script ditemukan.", THEME.AMBER)
+			else
+				for i, item in ipairs(scripts) do createScriptCard(item, i) end
+				setStatus("Memuat " .. tostring(#scripts) .. " script (Page " .. tostring(State.page) .. ")", THEME.GREEN)
+			end
+			State.loading = false
+		end)
+	end
+
+	SearchBtn.MouseButton1Click:Connect(function() State.query = SearchBox.Text; fetchScripts(1) end)
+	SearchBox.FocusLost:Connect(function(enter) if enter then State.query = SearchBox.Text; fetchScripts(1) end end)
+	FilterAllBtn.MouseButton1Click:Connect(function() State.mode = "all"; updateFilterButtons(); fetchScripts(1) end)
+	FilterFreeBtn.MouseButton1Click:Connect(function() State.mode = "free"; updateFilterButtons(); fetchScripts(1) end)
+	FilterUnivBtn.MouseButton1Click:Connect(function() State.mode = "universal"; updateFilterButtons(); fetchScripts(1) end)
+	FilterFavBtn.MouseButton1Click:Connect(function() State.mode = "favorite"; updateFilterButtons(); fetchScripts(1) end)
+	PrevBtn.MouseButton1Click:Connect(function() if State.page > 1 then fetchScripts(State.page - 1) end end)
+	NextBtn.MouseButton1Click:Connect(function() if State.page < State.totalPages then fetchScripts(State.page + 1) end end)
+
+	local function zoomInMenu()
+		Main.Visible = true; MainZoom.Scale = 0.65
+		TweenService:Create(MainZoom, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+	end
+
+	local function closeMenuWithZoomOut()
+		if Closed or Closing then return end
+		Closing = true; Closed = true
+		local tw = TweenService:Create(MainZoom, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.65 })
+		tw:Play(); tw.Completed:Connect(function() if GUI and GUI.Parent then GUI:Destroy() end end)
+	end
+
+	local minimized, normalSize = false, CONFIG.DEFAULT_SIZE
+	MinButton.MouseButton1Click:Connect(function()
+		if Closing then return end
+		minimized = not minimized
+		if minimized then
+			normalSize = Main.Size; Body.Visible = false; ResizeHandle.Visible = false
+			SizeConstraint.MinSize = Vector2.new(180, 34); SizeConstraint.MaxSize = Vector2.new(CONFIG.MAX_WINDOW_PX.X, 34)
+			TweenService:Create(Main, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = UDim2.new(normalSize.X.Scale, normalSize.X.Offset, 0, 34) }):Play()
+			MinButton.Text = "+"
+		else
+			SizeConstraint.MinSize = CONFIG.MIN_WINDOW_PX; SizeConstraint.MaxSize = CONFIG.MAX_WINDOW_PX
+			TweenService:Create(Main, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = normalSize }):Play()
+			task.delay(0.06, function() if not minimized and GUI.Parent then Body.Visible = true; ResizeHandle.Visible = true end end)
+			MinButton.Text = "−"
+		end
+	end)
+	CloseButton.MouseButton1Click:Connect(closeMenuWithZoomOut)
+
+	local dragging, resizing = false, false
+	local dragStart, startPos, resizeStart, startAbsSize = Vector2.zero, UDim2.new(), Vector2.zero, Vector2.zero
+
+	Header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; dragStart = Vector2.new(input.Position.X, input.Position.Y); startPos = Main.Position
+		end
+	end)
+	ResizeHandle.InputBegan:Connect(function(input)
+		if minimized then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			resizing = true; resizeStart = Vector2.new(input.Position.X, input.Position.Y); startAbsSize = Main.AbsoluteSize
+		end
+	end)
+
+	track(UserInputService.InputChanged:Connect(function(input)
+		if Closed then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+		local cur = Vector2.new(input.Position.X, input.Position.Y)
+		if dragging then
+			local d = cur - dragStart
+			Main.Position = UDim2.new(math.clamp(startPos.X.Scale + d.X / math.max(vp.X, 1), 0.1, 0.9), startPos.X.Offset, math.clamp(startPos.Y.Scale + d.Y / math.max(vp.Y, 1), 0.08, 0.92), startPos.Y.Offset)
+		elseif resizing and not minimized then
+			local d = (cur - resizeStart) * 2
+			local w = math.clamp(startAbsSize.X + d.X, CONFIG.MIN_WINDOW_PX.X, math.min(CONFIG.MAX_WINDOW_PX.X, vp.X * 0.96))
+			local h = math.clamp(startAbsSize.Y + d.Y, CONFIG.MIN_WINDOW_PX.Y, math.min(CONFIG.MAX_WINDOW_PX.Y, vp.Y * 0.94))
+			Main.Size = UDim2.fromScale(w / math.max(vp.X, 1), h / math.max(vp.Y, 1)); normalSize = Main.Size
+		end
+	end))
+	track(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = false; resizing = false end
+	end))
+
+	track(RunService.RenderStepped:Connect(function(dt)
+		local cdt = math.min(math.max(dt, 0), 0.05)
+		for i = #ShimmerEntries, 1, -1 do
+			local e = ShimmerEntries[i]
+			if e.grad and e.grad.Parent then e.phase = (e.phase + cdt * e.speed) % (math.pi * 2); e.grad.Offset = Vector2.new(math.sin(e.phase) * 0.45, 0)
+			else table.remove(ShimmerEntries, i) end
+		end
+	end))
+
+	GUI.Destroying:Connect(function()
+		Closed = true
+		for _, conn in ipairs(Connections) do if conn and conn.Connected then pcall(function() conn:Disconnect() end) end end
+		table.clear(Connections); table.clear(ShimmerEntries)
+	end)
+
+	if applyShinyStyleToMenu then applyShinyStyleToMenu(GUI, "AldyScriptBloxHub") end
+	updateFilterButtons()
+	zoomInMenu()
+	fetchScripts(1)
+	if notify then notify("SCRIPTBLOX HUB OPENED.", "success") end
+end
+
+-- ==================== [ALDY SECTOR X - COPY MAP / RBXL EXPORT] ====================
 local function launchCopyMap()
-	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
+	local dexGuiContainer = CoreGuiContainer
 	local existing = getStealthGui("AldyCopyMap")
 	if existing then
-		existing.Enabled = not existing.Enabled
+		existing.Visible = not existing.Visible
 		return
 	end
 
@@ -21392,11 +24153,8 @@ local function launchCopyMap()
 		RED = Color3.fromRGB(235, 95, 95),
 	}
 
-	local gui = Instance.new("ScreenGui")
+	local gui = sxCreateSurfaceRoot()
 	gui.Name = "AldyCopyMap"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 999
 	stealthProtectGui(gui, "AldyCopyMap")
 
 
@@ -21534,6 +24292,7 @@ local function launchCopyMap()
 	main.BorderSizePixel = 0
 	main.ClipsDescendants = true
 	main.Parent = gui
+    if attachMenuBg then attachMenuBg(main, "AldyCopyMap", true) end
 
 	local mainZoom = Instance.new("UIScale")
 	mainZoom.Name = "ZoomScale"
@@ -21769,7 +24528,7 @@ local function launchCopyMap()
 	end
 
 	local function syncToDexIfOpen()
-		local dexGui = pg:FindFirstChild("Dex")
+		local dexGui = dexGuiContainer:FindFirstChild("Dex")
 		if dexGui then
 			local smw = dexGui:FindFirstChild("SaveMapWindow")
 			if smw and smw:FindFirstChild("FileName") then
@@ -22091,15 +24850,16 @@ local function launchCopyMap()
 	end)
 
 	showPage(activeTab)
+    	if applyShinyStyleToMenu then applyShinyStyleToMenu(gui, "AldyCopyMap") end
 	mainZoom.Scale = 0.65
 	TweenService:Create(mainZoom, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
 end
 
+-- ==================== [ALDY SECTOR X - MAGNET PART] ====================
 local function launchMagnetPart()
-	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
 	local existing = getStealthGui("AldyMagnetPart")
 	if existing then
-		existing.Enabled = not existing.Enabled
+		existing.Visible = not existing.Visible
 		return
 	end
 
@@ -22137,11 +24897,8 @@ local function launchMagnetPart()
 	local scanTimer = 0
 	local shimmerEntries = {}
 
-	local gui = Instance.new("ScreenGui")
+	local gui = sxCreateSurfaceRoot()
 	gui.Name = "AldyMagnetPart"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 999
 	stealthProtectGui(gui, "AldyMagnetPart")
 
 
@@ -22297,6 +25054,7 @@ local function launchMagnetPart()
 	main.BorderSizePixel = 0
 	main.ClipsDescendants = true
 	main.Parent = gui
+    if attachMenuBg then attachMenuBg(main, "AldyMagnetPart", true) end
 
 	local mainZoom = Instance.new("UIScale")
 	mainZoom.Name = "ZoomScale"
@@ -22707,13 +25465,15 @@ local function launchMagnetPart()
 	end)
 
 	-- ZOOM IN
+    	if applyShinyStyleToMenu then applyShinyStyleToMenu(gui, "AldyMagnetPart") end
 	TweenService:Create(mainZoom, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
 end
 
+-- ==================== [ALDY SECTOR X - CHAT PANEL / MESSAGE TOOLS] ====================
 local function launchChatPanel()
 	local existing = getStealthGui("ChatPanel")
 	if existing then
-		existing.Enabled = not existing.Enabled
+		existing.Visible = not existing.Visible
 		return
 	end
 
@@ -22751,11 +25511,9 @@ local function launchChatPanel()
 	local shimmerEntries = {}
 
 	local function create(className, parent, properties)
-		local object = Instance.new(className)
-		for property, value in pairs(properties or {}) do
-			object[property] = value
-		end
-		object.Parent = parent
+		local object = sxCreateUiInstance(className, (properties and properties.Name), (properties and properties.DisplayOrder))
+		for property, value in pairs(properties or {}) do sxApplySurfaceRootProperty(object, property, value) end
+		if not sxIsSurfaceRoot(object) then object.Parent = parent end
 		return object
 	end
 
@@ -22843,7 +25601,7 @@ local function launchChatPanel()
 		return tostring(value):gsub("^%s+", ""):gsub("%s+$", "")
 	end
 
-	local Gui = create("ScreenGui", nil, {
+	local Gui = create(SX_SURFACE_ROOT_CLASS, nil, {
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 999,
@@ -22860,6 +25618,7 @@ local function launchChatPanel()
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 	})
+    if attachMenuBg then attachMenuBg(Main, "ChatPanel", true) end
 
 	cpCorner(Main, 14)
 
@@ -22933,7 +25692,7 @@ local function launchChatPanel()
 		Position = UDim2.fromScale(0, 0),
 		Size = UDim2.new(1, -46, 1, 0),
 		BackgroundTransparency = 1,
-		Text = "DRAG",
+		Text = "",
 		TextColor3 = C.MUTED,
 		TextSize = 9,
 		Font = Enum.Font.GothamBold,
@@ -23630,13 +26389,15 @@ local function launchChatPanel()
 
 	refreshMessageList()
 	switchPage("Chat")
+    if applyShinyStyleToMenu then applyShinyStyleToMenu(Gui, "ChatPanel") end
 	zoomInMenu()
 end
 
+-- ==================== [ALDY SECTOR X - UTILITY PANEL / TELEPORT / WAYPOINT / SERVER HOP] ====================
 local function launchUtilityPanel()
 	local existing = getStealthGui("UtilityPanel")
 	if existing then
-		existing.Enabled = not existing.Enabled
+		existing.Visible = not existing.Visible
 		return
 	end
 
@@ -23681,9 +26442,9 @@ local function launchUtilityPanel()
 	}
 
 	local function new(class, parent, props)
-		local obj = Instance.new(class)
-		for k, v in pairs(props or {}) do obj[k] = v end
-		obj.Parent = parent
+		local obj = sxCreateUiInstance(class, (props and props.Name), (props and props.DisplayOrder))
+		for k, v in pairs(props or {}) do sxApplySurfaceRootProperty(obj, k, v) end
+		if not sxIsSurfaceRoot(obj) then obj.Parent = parent end
 		return obj
 	end
 
@@ -23712,7 +26473,9 @@ local function launchUtilityPanel()
 		return false
 	end
 
-	local Gui = new("ScreenGui", nil, {
+
+	local Gui = new(SX_SURFACE_ROOT_CLASS, nil, {
+		Name = "AldyTools",
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 999,
@@ -23720,70 +26483,195 @@ local function launchUtilityPanel()
 	})
 	stealthProtectGui(Gui, "UtilityPanel")
 
+	local function utilityHoverSize(btn, hoverScale, pressScale)
+		if not btn or btn:FindFirstChild("UtilityHoverScale") then return end
+
+		local scale = Instance.new("UIScale")
+		scale.Name = "UtilityHoverScale"
+		scale.Scale = 1
+		scale.Parent = btn
+
+		local hovering = false
+		local activeTween
+
+		local function tweenScale(value)
+			if activeTween then activeTween:Cancel() end
+			activeTween = TweenService:Create(
+				scale,
+				TweenInfo.new(0.13, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{Scale = value}
+			)
+			activeTween:Play()
+		end
+
+		btn.MouseEnter:Connect(function()
+			hovering = true
+			tweenScale(hoverScale or 1.04)
+		end)
+
+		btn.MouseLeave:Connect(function()
+			hovering = false
+			tweenScale(1)
+		end)
+
+		btn.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				tweenScale(pressScale or 0.95)
+			end
+		end)
+
+		btn.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				tweenScale(hovering and (hoverScale or 1.04) or 1)
+			end
+		end)
+	end
+
 	local Main = new("Frame", Gui, {
 		Name = "Main",
-		Size = UDim2.fromScale(0.26, 0.48),
+		Size = UDim2.fromScale(0.214, 0.431),
 		Position = UDim2.fromScale(0.5, 0.5),
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		BackgroundColor3 = C.BG,
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
+		Active = true,
 	})
+    if attachMenuBg then attachMenuBg(Main, "UtilityPanel", true) end
+
 	round(Main, 14)
 
-	local mainZoom = new("UIScale", Main, {Scale = 0.65})
+	local mainZoom = new("UIScale", Main, {
+		Scale = 0.65,
+	})
+
 	local sizeConstraint = new("UISizeConstraint", Main, {
-		MinSize = Vector2.new(240, 200),
+		MinSize = Vector2.new(200, 180),
 		MaxSize = Vector2.new(900, 680),
 	})
+
+	new("UIGradient", Main, {
+		Rotation = 35,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(8, 8, 11)),
+			ColorSequenceKeypoint.new(0.4, Color3.fromRGB(25, 25, 32)),
+			ColorSequenceKeypoint.new(0.72, Color3.fromRGB(16, 17, 23)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(7, 7, 10)),
+		}),
+	})
+
 	local stroke = new("UIStroke", Main, {
 		Color = C.ACCENT,
 		Thickness = 1.5,
-		Transparency = 0.15,
+		Transparency = 0.12,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 	})
-	addShimmer(stroke, 1.6)
 
-	-- SIDEBAR
+	local strokeGradient = addShimmer(stroke, 1.6)
+
+	local topLine = new("Frame", Main, {
+		Name = "TopShimmerLine",
+		Position = UDim2.fromOffset(14, 1),
+		Size = UDim2.new(1, -28, 0, 1),
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+		BorderSizePixel = 0,
+		ZIndex = 30,
+	})
+
+	local lineGradient = new("UIGradient", topLine, {
+		Rotation = 0,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(75, 78, 92)),
+			ColorSequenceKeypoint.new(0.45, Color3.fromRGB(210, 215, 230)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(210, 215, 230)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(75, 78, 92)),
+		}),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.85),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(1, 0.85),
+		}),
+	})
+
 	local Sidebar = new("Frame", Main, {
-		Size = UDim2.fromScale(0.25, 1),
+		Name = "Sidebar",
+		Position = UDim2.fromScale(0, 0),
+		Size = UDim2.fromScale(0.24, 1),
 		BackgroundColor3 = C.SIDE,
 		BorderSizePixel = 0,
 		Active = true,
+		ZIndex = 5,
 	})
+
 	round(Sidebar, 14)
-	new("UIPadding", Sidebar, {PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5)})
-	new("UIListLayout", Sidebar, {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center})
 
-	local SideTitle = new("TextLabel", Sidebar, {
-		Size = UDim2.fromScale(1, 0.13),
-		BackgroundTransparency = 1,
-		Text = "ALDY\nTOOLS",
-		TextColor3 = C.ACCENT,
-		Font = Enum.Font.GothamBlack,
-		TextScaled = true,
-		LayoutOrder = 0,
+	new("UIGradient", Sidebar, {
+		Rotation = 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(22, 22, 28)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 12, 16)),
+		}),
 	})
-	addShimmer(SideTitle, 2.0)
 
-	-- TOPBAR
+	new("UIPadding", Sidebar, {
+		PaddingTop = UDim.new(0, 7),
+		PaddingLeft = UDim.new(0, 5),
+		PaddingRight = UDim.new(0, 5),
+	})
+
+	new("UIListLayout", Sidebar, {
+		Padding = UDim.new(0, 5),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+	})
+
+    local SideTitle = new("TextLabel", Sidebar, {
+        Name = "SideTitle",
+        Size = UDim2.fromScale(1, 0.14),
+        BackgroundTransparency = 1,
+        Text = "ALDY\nTOOLS",
+        TextColor3 = C.ACCENT,
+        Font = Enum.Font.GothamBlack,
+        TextScaled = true,
+        TextWrapped = true,
+        LayoutOrder = 0,
+    })
+
+	local sideTitleGradient = addShimmer(SideTitle, 2.0)
+
 	local TopBar = new("Frame", Main, {
-		Position = UDim2.fromScale(0.27, 0.015),
-		Size = UDim2.fromScale(0.71, 0.07),
+		Name = "TopBar",
+		Position = UDim2.fromScale(0.26, 0.015),
+		Size = UDim2.fromScale(0.72, 0.07),
 		BackgroundTransparency = 1,
 		Active = true,
 		ZIndex = 20,
 	})
-	local statusLbl = new("TextLabel", TopBar, {
-		Size = UDim2.new(1, -46, 1, 0),
+
+	local dragZone = new("TextButton", TopBar, {
+		Name = "DragZone",
+		Size = UDim2.new(1, -50, 1, 0),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		Active = true,
+		ZIndex = 20,
+	})
+
+	local statusLbl = new("TextLabel", dragZone, {
+		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
 		Text = "READY",
 		TextColor3 = C.MUTED,
-		TextSize = 9,
+		TextSize = 8,
 		Font = Enum.Font.GothamBold,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
-		ZIndex = 20,
+		ZIndex = 21,
 	})
 
 	local function setStatus(txt, col)
@@ -23795,44 +26683,86 @@ local function launchUtilityPanel()
 		local b = new("TextButton", TopBar, {
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, -rightOff, 0.5, 0),
-			Size = UDim2.fromOffset(18, 18),
+			Size = UDim2.fromOffset(19, 19),
 			BackgroundColor3 = C.PANEL2,
 			BorderSizePixel = 0,
 			Text = txt,
 			TextColor3 = C.WHITE,
-			TextSize = 12,
+			TextSize = 11,
 			Font = Enum.Font.GothamBold,
 			AutoButtonColor = false,
-			ZIndex = 21,
+			ZIndex = 22,
 		})
-		round(b, 5)
+
+		round(b, 6)
+
+		new("UIStroke", b, {
+			Color = C.ACCENT,
+			Thickness = 1,
+			Transparency = 0.55,
+		})
+
+		utilityHoverSize(b, 1.08, 0.92)
 		return b
 	end
-	local minBtn = makeTopBtn("−", 22)
-	local closeBtn = makeTopBtn("×", 0)
 
-	-- CONTENT
-	local Content = new("Frame", Main, {
-		Position = UDim2.fromScale(0.27, 0.095),
-		Size = UDim2.fromScale(0.71, 0.88),
-		BackgroundTransparency = 1,
-		ClipsDescendants = true,
+	local minBtn = makeTopBtn("-", 23)
+	local closeBtn = makeTopBtn("x", 0)
+
+	local HeaderDivider = new("Frame", Main, {
+		Name = "HeaderDivider",
+		Position = UDim2.fromScale(0.26, 0.09),
+		Size = UDim2.fromScale(0.72, 0.0025),
+		BackgroundColor3 = C.ACCENT,
+		BackgroundTransparency = 0.65,
+		BorderSizePixel = 0,
+		ZIndex = 10,
 	})
 
+	local Content = new("Frame", Main, {
+		Name = "Content",
+		Position = UDim2.fromScale(0.26, 0.105),
+		Size = UDim2.fromScale(0.72, 0.85),
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+		ZIndex = 5,
+	})
+
+	local resizeGrip = new("TextButton", Main, {
+		Name = "ResizeGrip",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -3, 1, -3),
+		Size = UDim2.fromOffset(17, 17),
+		BackgroundTransparency = 1,
+		Text = "◢",
+		TextColor3 = C.ACCENT,
+		TextSize = 12,
+		Font = Enum.Font.GothamBold,
+		AutoButtonColor = false,
+		ZIndex = 30,
+	})
+
+	utilityHoverSize(resizeGrip, 1.12, 0.9)
+
 	local Pages, NavBtns = {}, {}
+
 	local function addTab(name, order)
 		local b = new("TextButton", Sidebar, {
-			Size = UDim2.new(1, 0, 0, 26),
+			Size = UDim2.new(1, 0, 0, 24),
 			BackgroundColor3 = C.PANEL,
 			BorderSizePixel = 0,
 			Text = name,
 			TextColor3 = C.WHITE,
-			TextSize = 10,
+			TextSize = 8,
 			Font = Enum.Font.GothamBold,
 			LayoutOrder = order,
 			AutoButtonColor = false,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 		})
-		round(b, 7)
+
+		round(b, 6)
+		utilityHoverSize(b, 1.04, 0.95)
+
 		NavBtns[name] = b
 
 		local p = new("ScrollingFrame", Content, {
@@ -23843,10 +26773,21 @@ local function launchUtilityPanel()
 			ScrollBarImageColor3 = C.ACCENT,
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			CanvasSize = UDim2.new(0, 0, 0, 0),
+			ScrollingDirection = Enum.ScrollingDirection.Y,
 			Visible = false,
+			ClipsDescendants = true,
 		})
-		new("UIPadding", p, {PaddingBottom = UDim.new(0, 14), PaddingRight = UDim.new(0, 4)})
-		new("UIListLayout", p, {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
+
+		new("UIPadding", p, {
+			PaddingBottom = UDim.new(0, 18),
+			PaddingRight = UDim.new(0, 4),
+		})
+
+		new("UIListLayout", p, {
+			Padding = UDim.new(0, 5),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		})
+
 		Pages[name] = p
 		return p
 	end
@@ -23858,64 +26799,88 @@ local function launchUtilityPanel()
 	local SpyPage = addTab("Spy", 5)
 
 	local function switchTab(name)
-		for k, p in pairs(Pages) do p.Visible = (k == name) end
+		for k, p in pairs(Pages) do
+			p.Visible = (k == name)
+		end
+
 		for k, b in pairs(NavBtns) do
 			local on = (k == name)
 			b.BackgroundColor3 = on and C.PANEL2 or C.PANEL
 			b.TextColor3 = on and C.ACCENT or C.WHITE
 		end
 	end
+
 	for name, b in pairs(NavBtns) do
-		b.Activated:Connect(function() switchTab(name) end)
+		b.Activated:Connect(function()
+			switchTab(name)
+		end)
 	end
 
 	-- UI HELPERS
+
 	local function makeBtn(parent, txt, col, size)
 		local b = new("TextButton", parent, {
-			Size = size or UDim2.new(1, 0, 0, 28),
+			Size = size or UDim2.new(1, 0, 0, 26),
 			BackgroundColor3 = C.PANEL2,
 			BorderSizePixel = 0,
 			Text = txt,
 			TextColor3 = col or C.ACCENT,
-			TextSize = 10,
+			TextSize = 8,
 			Font = Enum.Font.GothamBold,
 			AutoButtonColor = false,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 		})
-		round(b, 7)
+
+		round(b, 6)
+		utilityHoverSize(b, 1.04, 0.95)
+
 		return b
 	end
 
 	local function makeInput(parent, ph)
 		local tb = new("TextBox", parent, {
-			Size = UDim2.new(1, 0, 0, 28),
+			Size = UDim2.new(1, 0, 0, 26),
 			BackgroundColor3 = C.PANEL,
 			BorderSizePixel = 0,
 			Text = "",
 			PlaceholderText = ph,
 			PlaceholderColor3 = C.MUTED,
 			TextColor3 = C.WHITE,
-			TextSize = 10,
+			TextSize = 9,
 			Font = Enum.Font.Code,
 			ClearTextOnFocus = false,
 			TextXAlignment = Enum.TextXAlignment.Left,
 		})
-		round(tb, 7)
-		new("UIPadding", tb, {PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)})
+
+		round(tb, 6)
+
+		new("UIPadding", tb, {
+			PaddingLeft = UDim.new(0, 7),
+			PaddingRight = UDim.new(0, 7),
+		})
+
 		return tb
 	end
 
 	local function makeTag(parent, txt)
-		local f = new("Frame", parent, {Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = C.PANEL, BorderSizePixel = 0})
+		local f = new("Frame", parent, {
+			Size = UDim2.new(1, 0, 0, 20),
+			BackgroundColor3 = C.PANEL,
+			BorderSizePixel = 0,
+		})
+
 		round(f, 6)
+
 		new("TextLabel", f, {
 			Size = UDim2.new(1, -10, 1, 0),
 			Position = UDim2.fromOffset(6, 0),
 			BackgroundTransparency = 1,
 			Text = txt,
 			TextColor3 = C.ACCENT,
-			TextSize = 9,
+			TextSize = 8,
 			Font = Enum.Font.GothamBlack,
 			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 		})
 	end
 
@@ -24326,84 +27291,213 @@ local function launchUtilityPanel()
 	end)
 
 	-- ==================== DRAG, MINIMIZE, CLOSE & SHIMMER ====================
-	local normalSize = Main.Size
-	minBtn.MouseButton1Click:Connect(function()
-		isMinimized = not isMinimized
-		if isMinimized then
-			normalSize = Main.Size
-			sizeConstraint.MinSize = Vector2.new(180, 28)
-			sizeConstraint.MaxSize = Vector2.new(340, 38)
-			Main.Size = UDim2.fromScale(0.24, 0.055)
-			Sidebar.Visible = false
-			Content.Visible = false
-			TopBar.Position = UDim2.fromScale(0.04, 0)
-			TopBar.Size = UDim2.fromScale(0.92, 1)
-			minBtn.Text = "+"
-		else
-			sizeConstraint.MinSize = Vector2.new(240, 200)
-			sizeConstraint.MaxSize = Vector2.new(900, 680)
-			Main.Size = normalSize
-			Sidebar.Visible = true
-			Content.Visible = true
-			TopBar.Position = UDim2.fromScale(0.27, 0.015)
-			TopBar.Size = UDim2.fromScale(0.71, 0.07)
-			minBtn.Text = "−"
+local normalSize = Main.Size
+local normalMinSize = sizeConstraint.MinSize
+local normalMaxSize = sizeConstraint.MaxSize
+
+local dragging = false
+local resizing = false
+local dragStart = Vector2.zero
+local dragPositionStart = Main.Position
+local resizeStart = Vector2.zero
+local resizePixelStart = Main.AbsoluteSize
+local resizePositionStart = Main.Position
+local shimmerAngle = 0
+
+local function getUtilityViewport()
+	local camera = Workspace.CurrentCamera
+	return camera and camera.ViewportSize or Vector2.new(1280, 720)
+end
+
+minBtn.Activated:Connect(function()
+	if closing then return end
+
+	isMinimized = not isMinimized
+
+	if isMinimized then
+		normalSize = Main.Size
+
+		sizeConstraint.MinSize = Vector2.new(180, 28)
+		sizeConstraint.MaxSize = Vector2.new(340, 38)
+
+		Main.Size = UDim2.fromScale(0.24, 0.055)
+
+		Sidebar.Visible = false
+		Content.Visible = false
+		HeaderDivider.Visible = false
+		resizeGrip.Visible = false
+
+		TopBar.Position = UDim2.fromScale(0.04, 0)
+		TopBar.Size = UDim2.fromScale(0.92, 1)
+
+		minBtn.Text = "+"
+	else
+		sizeConstraint.MinSize = normalMinSize
+		sizeConstraint.MaxSize = normalMaxSize
+
+		Main.Size = normalSize
+
+		Sidebar.Visible = true
+		Content.Visible = true
+		HeaderDivider.Visible = true
+		resizeGrip.Visible = true
+
+		TopBar.Position = UDim2.fromScale(0.26, 0.015)
+		TopBar.Size = UDim2.fromScale(0.72, 0.07)
+
+		minBtn.Text = "−"
+	end
+end)
+
+closeBtn.Activated:Connect(function()
+	if closing then return end
+
+	closing = true
+	spyEnabled = false
+
+	local tw = TweenService:Create(
+		mainZoom,
+		TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.In),
+		{Scale = 0.65}
+	)
+
+	tw:Play()
+
+	tw.Completed:Connect(function()
+		if Gui and Gui.Parent then
+			Gui:Destroy()
 		end
 	end)
+end)
 
-	closeBtn.MouseButton1Click:Connect(function()
-		if closing then return end
-		closing = true
-		spyEnabled = false
-		local tw = TweenService:Create(mainZoom, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0.65})
-		tw:Play()
-		tw.Completed:Connect(function()
-			if Gui and Gui.Parent then Gui:Destroy() end
-		end)
-	end)
+dragZone.InputBegan:Connect(function(input)
+	if isMinimized or closing then return end
 
-	local dragging, dragStart, startPos = false, Vector2.zero, UDim2.new()
-	local function beginDrag(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = Vector2.new(inp.Position.X, inp.Position.Y)
-			startPos = Main.Position
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+
+		dragging = true
+		dragStart = Vector2.new(input.Position.X, input.Position.Y)
+		dragPositionStart = Main.Position
+	end
+end)
+
+resizeGrip.InputBegan:Connect(function(input)
+	if isMinimized or closing then return end
+
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+
+		resizing = true
+		resizeStart = Vector2.new(input.Position.X, input.Position.Y)
+		resizePixelStart = Main.AbsoluteSize
+		resizePositionStart = Main.Position
+	end
+end)
+
+table.insert(localConns, UserInputService.InputChanged:Connect(function(input)
+	if closing then return end
+
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement
+		and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+
+	local viewport = getUtilityViewport()
+	local delta = Vector2.new(input.Position.X, input.Position.Y)
+
+	if resizing then
+		local change = delta - resizeStart
+
+		local minWidth = math.min(normalMinSize.X, viewport.X * 0.92)
+		local maxWidth = math.max(minWidth, math.min(normalMaxSize.X, viewport.X * 0.92))
+
+		local minHeight = math.min(normalMinSize.Y, viewport.Y * 0.92)
+		local maxHeight = math.max(minHeight, math.min(normalMaxSize.Y, viewport.Y * 0.92))
+
+		local width = math.clamp(
+			resizePixelStart.X + change.X,
+			minWidth,
+			maxWidth
+		)
+
+		local height = math.clamp(
+			resizePixelStart.Y + change.Y,
+			minHeight,
+			maxHeight
+		)
+
+		Main.Size = UDim2.fromScale(
+			width / math.max(viewport.X, 1),
+			height / math.max(viewport.Y, 1)
+		)
+
+		local halfWidth = width / (2 * math.max(viewport.X, 1))
+		local halfHeight = height / (2 * math.max(viewport.Y, 1))
+
+		Main.Position = UDim2.fromScale(
+			math.clamp(
+				resizePositionStart.X.Scale + (width - resizePixelStart.X) / (2 * viewport.X),
+				halfWidth,
+				1 - halfWidth
+			),
+			math.clamp(
+				resizePositionStart.Y.Scale + (height - resizePixelStart.Y) / (2 * viewport.Y),
+				halfHeight,
+				1 - halfHeight
+			)
+		)
+
+		normalSize = Main.Size
+		return
+	end
+
+	if dragging then
+		local change = delta - dragStart
+
+		local halfWidth = math.min(Main.AbsoluteSize.X / (2 * viewport.X), 0.5)
+		local halfHeight = math.min(Main.AbsoluteSize.Y / (2 * viewport.Y), 0.5)
+
+		Main.Position = UDim2.fromScale(
+			math.clamp(dragPositionStart.X.Scale + change.X / viewport.X, halfWidth, 1 - halfWidth),
+			math.clamp(dragPositionStart.Y.Scale + change.Y / viewport.Y, halfHeight, 1 - halfHeight)
+		)
+	end
+end))
+
+table.insert(localConns, UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+
+		dragging = false
+		resizing = false
+	end
+end))
+
+table.insert(localConns, RunService.RenderStepped:Connect(function(dt)
+	local cdt = math.min(math.max(dt, 0), 0.05)
+
+	for i = #shimmerEntries, 1, -1 do
+		local entry = shimmerEntries[i]
+
+		if entry.grad and entry.grad.Parent then
+			entry.phase = (entry.phase + cdt * entry.speed) % (math.pi * 2)
+			entry.grad.Offset = Vector2.new(math.sin(entry.phase) * 0.45, 0)
+		else
+			table.remove(shimmerEntries, i)
 		end
 	end
-	TopBar.InputBegan:Connect(beginDrag)
-	Sidebar.InputBegan:Connect(beginDrag)
 
-	table.insert(localConns, UserInputService.InputChanged:Connect(function(inp)
-		if not dragging or not Gui or not Gui.Parent then return end
-		if inp.UserInputType ~= Enum.UserInputType.MouseMovement and inp.UserInputType ~= Enum.UserInputType.Touch then return end
-		local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-		local delta = Vector2.new(inp.Position.X, inp.Position.Y) - dragStart
-		Main.Position = UDim2.new(
-			math.clamp(startPos.X.Scale + delta.X / math.max(vp.X, 1), 0.1, 0.9),
-			startPos.X.Offset,
-			math.clamp(startPos.Y.Scale + delta.Y / math.max(vp.Y, 1), 0.08, 0.92),
-			startPos.Y.Offset
-		)
-	end))
+	shimmerAngle = (shimmerAngle + cdt * 0.8) % (math.pi * 2)
 
-	table.insert(localConns, UserInputService.InputEnded:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
-	end))
+	if strokeGradient and strokeGradient.Parent then
+		strokeGradient.Rotation = (strokeGradient.Rotation + cdt * 35) % 360
+	end
 
-	table.insert(localConns, RunService.RenderStepped:Connect(function(dt)
-		local cdt = math.min(math.max(dt, 0), 0.05)
-		for i = #shimmerEntries, 1, -1 do
-			local e = shimmerEntries[i]
-			if e.grad and e.grad.Parent then
-				e.phase = (e.phase + cdt * e.speed) % (math.pi * 2)
-				e.grad.Offset = Vector2.new(math.sin(e.phase) * 0.45, 0)
-			else
-				table.remove(shimmerEntries, i)
-			end
-		end
-	end))
+	if lineGradient and lineGradient.Parent then
+		lineGradient.Offset = Vector2.new(math.sin(shimmerAngle) * 0.7, 0)
+	end
+end))
 
 	Gui.Destroying:Connect(function()
 		spyEnabled = false
@@ -24413,15 +27507,17 @@ local function launchUtilityPanel()
 		end
 	end)
 
+	if applyShinyStyleToMenu then applyShinyStyleToMenu(Gui, "UtilityPanel") end
 	switchTab("Player")
 	renderPlayers()
 	TweenService:Create(mainZoom, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
 end
 
+-- ==================== [ALDY SECTOR X - DONATION PANEL / PRODUCT CATALOG] ====================
 local function launchDonationPanel()
 	local existing = getStealthGui("DonationPanel")
 	if existing then
-		existing.Enabled = not existing.Enabled
+		existing.Visible = not existing.Visible
 		return
 	end
 
@@ -24495,11 +27591,9 @@ local function launchDonationPanel()
 	local IGNORE_KEYWORDS = {"chat", "music", "sound", "audio", "dance", "emote", "carry", "kick", "ban"}
 
 	local function new(class, parent, properties)
-		local object = Instance.new(class)
-		for key, value in pairs(properties or {}) do
-			object[key] = value
-		end
-		object.Parent = parent
+		local object = sxCreateUiInstance(class, (properties and properties.Name), (properties and properties.DisplayOrder))
+		for key, value in pairs(properties or {}) do sxApplySurfaceRootProperty(object, key, value) end
+		if not sxIsSurfaceRoot(object) then object.Parent = parent end
 		return object
 	end
 
@@ -24599,7 +27693,7 @@ local function launchDonationPanel()
 		return tostring(text):gsub("^%s+", ""):gsub("%s+$", "")
 	end
 
-	local Gui = new("ScreenGui", nil, {
+	local Gui = new(SX_SURFACE_ROOT_CLASS, nil, {
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 999,
@@ -24616,6 +27710,7 @@ local function launchDonationPanel()
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 	})
+    if attachMenuBg then attachMenuBg(Main, "DonationPanel", true) end
 
 	round(Main, 14)
 
@@ -24689,7 +27784,7 @@ local function launchDonationPanel()
 		Position = UDim2.fromScale(0, 0),
 		Size = UDim2.new(1, -46, 1, 0),
 		BackgroundTransparency = 1,
-		Text = "DRAG",
+		Text = "",
 		TextColor3 = C.MUTED,
 		TextSize = 9,
 		Font = Enum.Font.GothamBold,
@@ -25438,7 +28533,7 @@ local function launchDonationPanel()
 		end
 
 		if foundCount == 0 then
-			local roots = {ReplicatedStorage, Workspace, Player:FindFirstChild("PlayerGui")}
+			local roots = {ReplicatedStorage, Workspace}
 			local candidateIds = {}
 
 			for _, root in ipairs(roots) do
@@ -25835,6 +28930,7 @@ local function launchDonationPanel()
 	updateManualMode()
 	updateSelection()
 	refreshCounters()
+    if applyShinyStyleToMenu then applyShinyStyleToMenu(Gui, "DonationPanel") end
 	switchPage("Donasi")
 	zoomInMenu()
 	selectNextPurchaseRemote(true)
@@ -25844,10 +28940,14 @@ end
 -- ============================================================
 -- KONFIGURASI MUSIK & SFX (ISI ASSET ID KAMU DI SINI)
 -- ============================================================
+;(function() -- Isolated bootstrap scope: keep Luau local-register usage below limit.
 local MUSIC_PLAYLIST = {
-	{Title = "Cool DJ", SoundId = "rbxassetid://1839120440", PlaybackSpeed = 1},
-	{Title = "Coast (Nashville Session)", SoundId = "rbxassetid://117898871867642", PlaybackSpeed = 1},
-	{Title = "Brush Like A", SoundId = "rbxassetid://76472063697019", PlaybackSpeed = 1},
+	{Title = "TABOLA BALE", SoundId = "rbxassetid://104207837699519", PlaybackSpeed = 1},
+	{Title = "CIKINI", SoundId = "rbxassetid://122665842844850", PlaybackSpeed = 1},
+	{Title = "DJ PHUN HON", SoundId = "rbxassetid://85427648559465", PlaybackSpeed = 1},
+    {Title = "DJ PUSING PALA BERBIE", SoundId = "rbxassetid://16662832435", PlaybackSpeed = 1},
+    {Title = "DJ PHUN HON", SoundId = "rbxassetid://85427648559465", PlaybackSpeed = 1},
+    {Title = "DJ PHUN HON", SoundId = "rbxassetid://85427648559465", PlaybackSpeed = 1},
 }
 
 local LOADING_LIGHTNING_SFX = "rbxassetid://93403424380357" -- SFX Petir (bisa diganti)
@@ -25859,7 +28959,9 @@ if not LocalPlayer then
 	return
 end
 
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+if not CoreGuiContainer then
+	return
+end
 local serverBuildRemote = ReplicatedStorage:FindFirstChild("SECTOR_X_BuildRequest")
 if not serverBuildRemote then
 	serverBuildRemote = ReplicatedStorage:WaitForChild("SECTOR_X_BuildRequest", 4)
@@ -25916,9 +29018,44 @@ if serverSyncEnabled then
 end
 
 local GUI_NAME = "ALDYBEEE_SECTOR_X_V27"
-for _, legacyName in ipairs({GUI_NAME, "ALDYBEEE_SECTOR_X_V26", "ALDYBEEE_SECTOR_X_V25", "ALDYBEEE_SECTOR_X_V24", "ALDYBEEE_SECTOR_X_V23", "ALDYBEEE_SECTOR_X_V22", "ALDYBEEE_SECTOR_X_V21", "ALDYBEEE_SECTOR_X_V20", "ALDYBEEE_SECTOR_X_V19", "ALDYBEEE_SECTOR_X_V18", "ALDYBEEE_SECTOR_X_V17", "ALDYBEEE_SECTOR_X_V16", "ALDYBEEE_SECTOR_X_V15", "ALDYBEEE_SECTOR_X_V14", "ALDYBEEE_SECTOR_X_V13", "ALDYBEEE_SECTOR_X_V12", "ALDYBEEE_SECTOR_X_V11"}) do
-	local legacyGui = PlayerGui:FindFirstChild(legacyName)
-	if legacyGui then legacyGui:Destroy() end
+-- Remove orphaned 3D card layers from interrupted/older Sector X runs.
+for _, child in ipairs(CoreGuiContainer:GetChildren()) do
+	if child:IsA("SurfaceGui")
+		and string.match(child.Name, "^ALDYBEEE_SECTOR_X_CARD3D_SURFACE")
+		and child:GetAttribute("SX_Card3DTiltSession") ~= SX_SURFACE_ROOT_SESSION then
+		pcall(function() child:Destroy() end)
+	end
+end
+for _, child in ipairs(Workspace:GetChildren()) do
+	if child:IsA("BasePart")
+		and child:GetAttribute("SX_Card3DTiltOwner") == "ALDYBEEE_SECTOR_X"
+		and child:GetAttribute("SX_Card3DTiltSession") ~= SX_SURFACE_ROOT_SESSION then
+		pcall(function() child:Destroy() end)
+	end
+end
+-- Clear stale UI from earlier builds, including roots created before this migration.
+local sxLegacyRootClass = SX_LEGACY_ROOT_CLASS
+for _, child in ipairs(CoreGuiContainer:GetChildren()) do
+	local isLegacyRoot = child.ClassName == sxLegacyRootClass
+		and (child.Name == GUI_NAME or child.Name == "ALDYBEEE_SECTOR_X" or string.find(child.Name, "ALDYBEEE", 1, true) ~= nil)
+	local isManagedLayer = child:IsA("SurfaceGui")
+		and child:GetAttribute("SX_SurfaceRootLayer") == true
+		and child:GetAttribute("SX_SurfaceRootSession") ~= SX_SURFACE_ROOT_SESSION
+	local isCardLayer = child:IsA("SurfaceGui")
+		and string.match(child.Name, "^ALDYBEEE_SECTOR_X_CARD3D_SURFACE") ~= nil
+		and child:GetAttribute("SX_Card3DTiltSession") ~= SX_SURFACE_ROOT_SESSION
+	local isKnownMain = child.Name == "ALDYBEEE_SECTOR_X" or child.Name == GUI_NAME
+	if isLegacyRoot or isManagedLayer or isCardLayer or isKnownMain then
+		pcall(function() child:Destroy() end)
+	end
+end
+for _, object in ipairs(Workspace:GetChildren()) do
+	if object:IsA("BasePart") and (
+		(object:GetAttribute("SX_SurfaceCanvasOwner") == "ALDYBEEE_SECTOR_X" and object:GetAttribute("SX_SurfaceCanvasSession") ~= SX_SURFACE_ROOT_SESSION)
+		or (object:GetAttribute("SX_Card3DTiltOwner") == "ALDYBEEE_SECTOR_X" and object:GetAttribute("SX_Card3DTiltSession") ~= SX_SURFACE_ROOT_SESSION)
+	) then
+		pcall(function() object:Destroy() end)
+	end
 end
 
 -- DUAL THEME SYSTEM ([ALDY-OBSIDIAN-SHIMMER] & SHINY GLASS)
@@ -25976,21 +29113,31 @@ local THEMES = {
 		green = Color3.fromRGB(102, 235, 162),
 		amber = Color3.fromRGB(255, 204, 102),
 		red = Color3.fromRGB(248, 108, 108),
-		bgTrans = 0.30,
-		headerTrans = 0.28,
-		sidebarTrans = 0.34,
-		panelTrans = 0.36,
-		cardTrans = 0.36,
+		bgTrans = 0.14,
+		headerTrans = 0.16,
+		sidebarTrans = 0.17,
+		panelTrans = 0.18,
+		cardTrans = 0.20,
 		overlayTrans = 0.65,
-		bgImgTrans = 0.78,
+		bgImgTrans = 0.12,
 		glossVisible = true,
 	},
 }
 
-local currentThemeKey = "BLACK"
+local currentThemeKey = "SHINY"
 local COLORS = {}
-for k, v in pairs(THEMES.BLACK) do COLORS[k] = v end
+for k, v in pairs(THEMES.SHINY) do COLORS[k] = v end
 local palette = COLORS
+SHINY_UI.BTN_BG = COLORS.buttonBase
+SHINY_UI.BTN_HOVER = COLORS.buttonHover
+SHINY_UI.BTN_ACTIVE = COLORS.buttonActive
+SHINY_UI.PANEL_BG = COLORS.panel
+SHINY_UI.INPUT_BG = COLORS.input
+SHINY_UI.BORDER = COLORS.border
+SHINY_UI.TEXT = COLORS.text
+SHINY_UI.MUTED = COLORS.muted
+SHINY_UI.BUTTON_TRANSPARENCY = math.clamp(COLORS.cardTrans * 0.5, 0, 0.22)
+SHINY_UI.INPUT_TRANSPARENCY = math.min(COLORS.panelTrans, 0.18)
 local themeBindings = {}
 
 local alive = true
@@ -26003,13 +29150,10 @@ local windowDragging = false
 local windowResizing = false
 local bubbleDragging = false
 local bubbleMoved = false
-local dragInput = nil
 local resizeInput = nil
 local bubbleInput = nil
-local dragStart = nil
 local resizeStart = nil
 local bubbleStart = nil
-local dragStartPosition = nil
 local resizeStartAbsSize = Vector2.new(250, 260)
 local bubbleStartPosition = nil
 local busy = false
@@ -26030,8 +29174,9 @@ local topBar
 local notificationLayer
 local renderPage
 local setWindowVisible
+local setPlayerStatusMenuVisibility
 
-SXState.shimmerEntries = {}
+SXState.shimmerEntries = SXState.shimmerEntries or {}
 SXState.shimmerConn = nil
 SXState.glossFrames = {}
 SXState.musicBar = nil
@@ -26180,9 +29325,9 @@ SXState.stopXRay = nil
 SXState.toggleXRay = nil
 
 local function new(className, properties, parent)
-	local object = Instance.new(className)
+	local object = sxCreateUiInstance(className, properties and properties.Name, properties and properties.DisplayOrder)
 	for key, value in pairs(properties or {}) do
-		object[key] = value
+		sxApplySurfaceRootProperty(object, key, value)
 	end
 	if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
 		if not properties or properties.Font == nil then
@@ -26195,7 +29340,7 @@ local function new(className, properties, parent)
 			object.TextSize = 10
 		end
 	end
-	object.Parent = parent
+	if not sxIsSurfaceRoot(object) then object.Parent = parent end
 	return object
 end
 
@@ -26251,7 +29396,7 @@ local function addGlossLayer(parent, zIndex)
 		Visible = palette.glossVisible,
 		ZIndex = zIndex or 2,
 	}, parent)
-	corner(gloss, 12)
+	corner(gloss, SX_MENU_BG_CONFIG.CORNER_RADIUS)
 	new("UIGradient", {
 		Rotation = 90,
 		Transparency = NumberSequence.new({
@@ -26354,16 +29499,32 @@ local function playTween(object, duration, properties, style, direction)
 end
 
 local function bindClick(button, callback)
+	-- Pastikan referensi yang diperiksa adalah parameter tombol yang sebenarnya.
+	-- Pemeriksaan lama memakai `btn` (nil/global), sehingga semua koneksi klik
+	-- langsung dilewati dan seluruh tombol tampak tidak dapat ditekan.
+	if typeof(button) ~= "Instance" or not button:IsA("GuiButton") then
+		warn("[SECTOR X] bindClick: tombol tidak valid; koneksi klik dilewati.")
+		return nil
+	end
+
+	if button:GetAttribute("SX_ClickBound") then
+		return button
+	end
+	button:SetAttribute("SX_ClickBound", true)
 	button.Active = true
 	button.Selectable = false
 	applyBindableHoverSize(button, 1.04, 0.95)
 	local last = 0
 	button.Activated:Connect(function()
+		if not button.Parent or not alive then return end
 		local now = os.clock()
 		if now - last < 0.14 then return end
 		last = now
-		if callback then callback() end
+		if type(callback) == "function" then
+			callback()
+		end
 	end)
+	return button
 end
 
 local function copyText(value)
@@ -26373,19 +29534,20 @@ local function copyText(value)
 end
 
 
-local ScreenGui = new("ScreenGui", {
+-- ==================== [ALDY SECTOR X - MAIN SURFACE ROOT / LIFECYCLE / PANIC CLEANUP] ====================
+local SurfaceRoot = new(SX_SURFACE_ROOT_CLASS, {
 	Name = GUI_NAME,
 	ResetOnSpawn = false,
 	IgnoreGuiInset = true,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	DisplayOrder = 950,
-}, PlayerGui)
+}, CoreGuiContainer)
 
-SectorXMainGui = ScreenGui
+SectorXMainGui = SurfaceRoot
 
 local shimmerConn
 shimmerConn = RunService.RenderStepped:Connect(function(dt)
-	if not alive or not ScreenGui or not ScreenGui.Parent then
+	if not alive or not SurfaceRoot or not SurfaceRoot.Parent then
 		if shimmerConn then
 			shimmerConn:Disconnect()
 			shimmerConn = nil
@@ -26413,8 +29575,22 @@ end)
 
 SXState.shimmerConn = shimmerConn
 
-ScreenGui.Destroying:Connect(function()
+SurfaceRoot.Destroying:Connect(function()
 	alive = false
+
+	if SXState.card3DTiltCleanup then
+		pcall(SXState.card3DTiltCleanup)
+		SXState.card3DTiltCleanup = nil
+	end
+	if SXState.card3DTiltStates then
+		local statesToCleanup = {}
+		for _, state in pairs(SXState.card3DTiltStates) do
+			table.insert(statesToCleanup, state)
+		end
+		for _, state in ipairs(statesToCleanup) do
+			pcall(state.cleanup)
+		end
+	end
 
 	if SXState.shimmerConn then
 		SXState.shimmerConn:Disconnect()
@@ -26526,11 +29702,29 @@ local isSmall = viewport.X < 760
 local loading = new("Frame", {
 	Name = "ObsidianLoading",
 	Size = UDim2.fromScale(1, 1),
-	BackgroundColor3 = Color3.fromRGB(10, 10, 12),
-	BackgroundTransparency = 0.15,
+	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	ZIndex = 200,
-}, ScreenGui)
+	ClipsDescendants = false,
+	Active = false,
+	Selectable = false,
+}, SurfaceRoot)
+
+-- The full-screen Frame is only a host for the loading animation.
+-- A subtle dark veil dims the live game view behind the loading card so the
+-- lightning effect reads clearly. It is not an image/background and stays
+-- underneath the card, its image, and the lightning flash/bolts.
+local loadingSceneDimmer = new("Frame", {
+	Name = "LoadingSceneDimmer",
+	Size = UDim2.fromScale(1, 1),
+	Position = UDim2.fromScale(0, 0),
+	BackgroundColor3 = Color3.fromRGB(8, 10, 16),
+	BackgroundTransparency = 0.84, -- 16% dim: subtle, not a blackout
+	BorderSizePixel = 0,
+	Active = false,
+	Selectable = false,
+	ZIndex = 201, -- below LoadingCard (202), above the live game scene
+}, loading)
 
 local lightningFlash = new("Frame", {
 	Name = "LightningFlash",
@@ -26538,55 +29732,109 @@ local lightningFlash = new("Frame", {
 	BackgroundColor3 = Color3.fromRGB(220, 238, 255),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
-	ZIndex = 215,
+	ZIndex = 220,
 }, loading)
 
 local lightningLayer = new("Frame", {
 	Name = "LightningBolts",
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
-	ZIndex = 212,
+	ZIndex = 218,
 }, loading)
 
+-- The visible loading panel is the only owner of the background image.
+-- Its clipping + rounded corners confine the picture to the small center card.
 local loadingCard = new("Frame", {
+	Name = "LoadingCard",
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromScale(0.214, 0.22),
-	BackgroundColor3 = Color3.fromRGB(10, 10, 12),
-	BackgroundTransparency = 0,
+	Size = UDim2.fromScale(isSmall and 0.76 or 0.285, isSmall and 0.32 or 0.31),
+	BackgroundColor3 = SHINY_UI.PANEL_BG,
+	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
-	ZIndex = 201,
+	ClipsDescendants = true,
+	ZIndex = 202,
 }, loading)
-new("UISizeConstraint", {MinSize = Vector2.new(210, 118), MaxSize = Vector2.new(320, 154)}, loadingCard)
+new("UISizeConstraint", {MinSize = Vector2.new(250, 184), MaxSize = Vector2.new(420, 250)}, loadingCard)
 corner(loadingCard, 14)
+
+local loadingBackgroundImage = new("ImageLabel", {
+	Name = "SX_LoadingBackgroundImage",
+	Size = UDim2.fromScale(1, 1),
+	Position = UDim2.fromScale(0, 0),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Image = getMenuBgImage and getMenuBgImage("LoadingScreen") or SX_MENU_BG_CONFIG.DEFAULT_IMAGE,
+	ImageTransparency = 0.08,
+	ImageColor3 = Color3.fromRGB(235, 239, 246),
+	ScaleType = SX_MENU_BG_CONFIG.IMAGE_SCALE_TYPE,
+	Active = false,
+	Selectable = false,
+	ZIndex = 202,
+}, loadingCard)
+corner(loadingBackgroundImage, 14)
+
+-- A translucent metallic veil sits over the image but remains inside the card.
+local loadingTint = new("Frame", {
+	Name = "LoadingBackgroundTint",
+	Size = UDim2.fromScale(1, 1),
+	Position = UDim2.fromScale(0, 0),
+	BackgroundColor3 = SHINY_UI.MAIN_BG,
+	BackgroundTransparency = 0.60,
+	BorderSizePixel = 0,
+	Active = false,
+	Selectable = false,
+	ZIndex = 203,
+}, loadingCard)
+corner(loadingTint, 14)
 addOuterStroke(loadingCard, 1.6, 1.8)
 
 local loadingZoom = new("UIScale", {Name = "LoadingZoom", Scale = 0.65}, loadingCard)
 
 local cyberClockLabel = textLabel(loadingCard, os.date("%H:%M:%S"), UDim2.new(0, 12, 0, 12), UDim2.new(1, -24, 0, 24), 18, "accent", Enum.Font.Code, Enum.TextXAlignment.Center)
-cyberClockLabel.ZIndex = 203
+cyberClockLabel.ZIndex = 204
 addShimmer(cyberClockLabel, 2.0, 0.0)
 
 local loadTitle = textLabel(loadingCard, "ALDYBEEE SECTOR X", UDim2.new(0, 12, 0, 38), UDim2.new(1, -24, 0, 18), 13, "accent", Enum.Font.GothamBlack, Enum.TextXAlignment.Center)
-loadTitle.ZIndex = 203
+loadTitle.ZIndex = 204
 addShimmer(loadTitle, 1.9, 0.0)
 
-local loadCaption = textLabel(loadingCard, "OBSIDIAN SYNC // INITIALIZING...", UDim2.new(0, 12, 0, 60), UDim2.new(1, -24, 0, 16), 9, "muted", Enum.Font.Code, Enum.TextXAlignment.Center)
-loadCaption.ZIndex = 203
+local loadCaption = textLabel(loadingCard, "SYSTEM STANDBY // PRESS START", UDim2.new(0, 12, 0, 60), UDim2.new(1, -24, 0, 16), 9, "muted", Enum.Font.Code, Enum.TextXAlignment.Center)
+loadCaption.ZIndex = 204
+
+local startButton = new("TextButton", {
+	Name = "SectorXManualStart",
+	Position = UDim2.new(0, 16, 1, -49),
+	Size = UDim2.new(1, -32, 0, 32),
+	BackgroundColor3 = Color3.fromRGB(95, 111, 132),
+	BackgroundTransparency = 0.12,
+	BorderSizePixel = 0,
+	Text = "START SECTOR X",
+	TextColor3 = Color3.fromRGB(248, 251, 255),
+	TextSize = 15,
+	TextStrokeTransparency = 1,
+	Font = Enum.Font.GothamBlack,
+	AutoButtonColor = false,
+	Active = true,
+	Selectable = false,
+	ZIndex = 206,
+}, loadingCard)
+corner(startButton, 9)
 
 local loadTrack = new("Frame", {
 	Position = UDim2.new(0, 16, 1, -24),
 	Size = UDim2.new(1, -32, 0, 7),
 	BackgroundColor3 = Color3.fromRGB(24, 24, 29),
 	BorderSizePixel = 0,
-	ZIndex = 202,
+	ZIndex = 204,
+	Visible = false,
 }, loadingCard)
 corner(loadTrack, 6)
 local loadFill = new("Frame", {
 	Size = UDim2.fromScale(0, 1),
 	BackgroundColor3 = Color3.fromRGB(245, 248, 255),
 	BorderSizePixel = 0,
-	ZIndex = 203,
+	ZIndex = 205,
 }, loadTrack)
 corner(loadFill, 6)
 addShimmer(loadFill, 2.2, 0.0)
@@ -26603,6 +29851,8 @@ local function playOneShotSFX(soundId, volume)
 		task.delay(5, function() if s and s.Parent then s:Destroy() end end)
 	end)
 end
+
+local lightningFlashTween = nil
 
 local function triggerLightningStrike()
 	if not loading or not loading.Parent then return end
@@ -26626,8 +29876,13 @@ local function triggerLightningStrike()
 		table.insert(segments, seg)
 		curY = nextY
 	end
+	if lightningFlashTween then
+		pcall(function() lightningFlashTween:Cancel() end)
+		lightningFlashTween = nil
+	end
+	lightningFlash.Visible = true
 	lightningFlash.BackgroundTransparency = 0.65
-	playTween(lightningFlash, 0.25, {BackgroundTransparency = 1})
+	lightningFlashTween = playTween(lightningFlash, 0.25, {BackgroundTransparency = 1})
 	task.delay(0.18, function()
 		for _, seg in ipairs(segments) do
 			if seg and seg.Parent then seg:Destroy() end
@@ -26635,8 +29890,10 @@ local function triggerLightningStrike()
 	end)
 end
 
+-- ==================== [ALDY SECTOR X - MUSIC PLAYER / TOP OVERLAY / VISUALIZER] ====================
+do
 -- ============================================================
--- TOP MUSIC OVERLAY ([ALDY-OBSIDIAN-SHIMMER])
+-- TOP MUSIC OVERLAY ([ALDY-OBSIDIAN-SHIMMER] - HD VISUALIZER)
 -- ============================================================
 SXState.musicSound = new("Sound", {
 	Name = "SectorX_MusicPlayer",
@@ -26644,64 +29901,177 @@ SXState.musicSound = new("Sound", {
 	Looped = false,
 }, SoundService)
 
+local MUSIC_ICON_ASSETS = {
+	Previous = "rbxassetid://109754291227660",
+	Next = "rbxassetid://130872317323632",
+	Pause = "rbxassetid://108280805558912",
+	Play = "rbxassetid://127467405552658",
+}
+
+local musicBarWidth = isSmall and 340 or 430
+local musicBarHeight = isSmall and 54 or 58
 local musicBar = new("Frame", {
 	Name = "TopMusicOverlay",
 	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, 0, 0, 10),
-	Size = UDim2.fromOffset(isSmall and 240 or 270, 34),
-	BackgroundColor3 = palette.bg,
-	BackgroundTransparency = palette.bgTrans,
+	Position = UDim2.new(0.5, 0, 0, 8),
+	Size = UDim2.fromOffset(musicBarWidth, musicBarHeight),
+	BackgroundColor3 = Color3.fromRGB(13, 16, 23),
+	BackgroundTransparency = 0.10,
 	BorderSizePixel = 0,
 	Visible = false,
 	ZIndex = 130,
 	Active = true,
-}, ScreenGui)
+}, SurfaceRoot)
 SXState.musicBar = musicBar
+-- Keep the image visible through the music strip; all content remains above it.
+musicBar.BackgroundTransparency = 1
+musicBar.ClipsDescendants = true
 bindTheme(musicBar, "BackgroundColor3", "bg")
-bindTheme(musicBar, "BackgroundTransparency", "bgTrans")
-corner(musicBar, 10)
+if attachMenuBg then
+	local musicBackground = attachMenuBg(musicBar, "TopMusicOverlay", false)
+	if musicBackground then
+		musicBackground.ZIndex = musicBar.ZIndex + 1
+		musicBackground.ImageTransparency = 0.035
+		musicBackground.Active = false
+		musicBackground.Selectable = false
+	end
+end
+corner(musicBar, 12)
 addOuterStroke(musicBar, 1.3, 1.7)
-addGlossLayer(musicBar, 131)
+local musicGloss = addGlossLayer(musicBar, musicBar.ZIndex + 2)
+if musicGloss then musicGloss.BackgroundTransparency = 0.965 end
+
+-- Root gradient intentionally removed: SX_MenuBgImage is the visible panel background.
 
 local musicDot = new("Frame", {
+	Name = "MusicStatusDot",
 	AnchorPoint = Vector2.new(0, 0.5),
 	Position = UDim2.new(0, 10, 0.5, 0),
 	Size = UDim2.fromOffset(7, 7),
 	BackgroundColor3 = palette.green,
 	BorderSizePixel = 0,
-	ZIndex = 132,
+	ZIndex = 133,
+	Active = false,
 }, musicBar)
 corner(musicDot, 10)
 
-SXState.musicTitleLabel = textLabel(musicBar, "NO TRACK", UDim2.new(0, 22, 0, 0), UDim2.new(1, -124, 1, 0), 10, "text", Enum.Font.GothamBold)
-SXState.musicTitleLabel.ZIndex = 132
+SXState.musicTitleLabel = textLabel(
+	musicBar,
+	"NO TRACK",
+	UDim2.new(0, 24, 0, 5),
+	UDim2.new(0, isSmall and 108 or 126, 0, 19),
+	10,
+	"text",
+	Enum.Font.GothamBold
+)
+SXState.musicTitleLabel.Name = "MusicTrackTitle"
+SXState.musicTitleLabel.ZIndex = 133
 SXState.musicTitleLabel.TextWrapped = false
 SXState.musicTitleLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
-local function makeMusicBtn(text, rightOffset, callback)
-	local btn = new("TextButton", {
+local musicSubLabel = textLabel(
+	musicBar,
+	"ALDYBEEE MUSIC  •  24/7",
+	UDim2.new(0, 24, 0, 27),
+	UDim2.new(0, isSmall and 108 or 126, 0, 12),
+	7,
+	"muted",
+	Enum.Font.GothamMedium
+)
+musicSubLabel.Name = "MusicSubLabel"
+musicSubLabel.ZIndex = 133
+musicSubLabel.TextWrapped = false
+
+local visualizerFrame = new("Frame", {
+	Name = "MusicVisualizer",
+	AnchorPoint = Vector2.new(0, 0.5),
+	Position = UDim2.new(0, isSmall and 137 or 157, 0.5, 0),
+	Size = UDim2.fromOffset(isSmall and 73 or 137, 36),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 133,
+	Active = false,
+}, musicBar)
+SXState.musicVisualizerFrame = visualizerFrame
+SXState.musicVisualizerBars = {}
+
+for index = 1, 18 do
+	local bar = new("Frame", {
+		Name = "VisualizerBar" .. tostring(index),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new((index - 0.5) / 18, 0, 0.5, 0),
+		Size = UDim2.fromOffset(isSmall and 2 or 3, 5),
+		BackgroundColor3 = (index % 3 == 0) and palette.accent or palette.green,
+		BackgroundTransparency = 0.08,
+		BorderSizePixel = 0,
+		ZIndex = 134,
+		Active = false,
+	}, visualizerFrame)
+	corner(bar, 3)
+	SXState.musicVisualizerBars[index] = bar
+end
+
+local function makeMusicImageBtn(name, imageAsset, rightOffset, callback)
+	local button = new("ImageButton", {
+		Name = name,
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -rightOffset, 0.5, 0),
-		Size = UDim2.fromOffset(22, 22),
+		Size = UDim2.fromOffset(24, 24),
 		BackgroundColor3 = palette.buttonBase,
+		BackgroundTransparency = 0.12,
+		Image = imageAsset,
+		ImageColor3 = palette.text,
+		ImageTransparency = 0,
+		ScaleType = Enum.ScaleType.Fit,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		ZIndex = 135,
+		Active = true,
+		Selectable = false,
+	}, musicBar)
+	bindTheme(button, "BackgroundColor3", "buttonBase")
+	bindTheme(button, "ImageColor3", "text")
+	corner(button, 7)
+	bindClick(button, callback)
+	return button
+end
+
+local function makeMusicTextBtn(name, text, rightOffset, callback)
+	local button = new("TextButton", {
+		Name = name,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -rightOffset, 0.5, 0),
+		Size = UDim2.fromOffset(24, 24),
+		BackgroundColor3 = palette.buttonBase,
+		BackgroundTransparency = 0.12,
 		Text = text,
 		TextColor3 = palette.text,
 		TextSize = 10,
 		Font = Enum.Font.GothamBold,
 		AutoButtonColor = false,
 		BorderSizePixel = 0,
-		ZIndex = 133,
+		ZIndex = 135,
+		Active = true,
+		Selectable = false,
 	}, musicBar)
-	bindTheme(btn, "BackgroundColor3", "buttonBase")
-	bindTheme(btn, "TextColor3", "text")
-	corner(btn, 6)
-	bindClick(btn, callback)
-	return btn
+	bindTheme(button, "BackgroundColor3", "buttonBase")
+	bindTheme(button, "TextColor3", "text")
+	corner(button, 7)
+	bindClick(button, callback)
+	return button
+end
+
+local function updateMusicPlayIcon()
+	if SXState.musicPlayBtn and SXState.musicPlayBtn.Parent then
+		SXState.musicPlayBtn.Image = SXState.musicPlaying and MUSIC_ICON_ASSETS.Pause or MUSIC_ICON_ASSETS.Play
+	end
 end
 
 local function loadMusicTrack(index, autoPlay)
 	if #MUSIC_PLAYLIST == 0 then
 		SXState.musicTitleLabel.Text = "PLAYLIST KOSONG"
+		SXState.musicPlaying = false
+		updateMusicPlayIcon()
 		return
 	end
 	SXState.musicIndex = ((index - 1) % #MUSIC_PLAYLIST) + 1
@@ -26714,105 +30084,162 @@ local function loadMusicTrack(index, autoPlay)
 		SXState.musicSound.PlaybackSpeed = track.PlaybackSpeed or 1
 		SXState.musicSound.Volume = SXState.musicMuted and 0 or 0.55
 		if autoPlay and track.SoundId and track.SoundId ~= "rbxassetid://0" then
-			pcall(function() SXState.musicSound:Play() end)
-			SXState.musicPlaying = true
+			local ok = pcall(function() SXState.musicSound:Play() end)
+			SXState.musicPlaying = ok
 		else
 			SXState.musicPlaying = false
 		end
 	end
-	if SXState.musicPlayBtn then
-		SXState.musicPlayBtn.Text = SXState.musicPlaying and "⏸" or "▶"
-	end
+	updateMusicPlayIcon()
 end
+SXState.loadMusicTrack = loadMusicTrack
 
-makeMusicBtn("⏮", 82, function() loadMusicTrack(SXState.musicIndex - 1, true) end)
-SXState.musicPlayBtn = makeMusicBtn("▶", 56, function()
-	local track = MUSIC_PLAYLIST[SXState.musicIndex]
+SXState.musicPrevBtn = makeMusicImageBtn("MusicPreviousButton", MUSIC_ICON_ASSETS.Previous, 98, function()
+	loadMusicTrack((SXState.musicIndex or 1) - 1, true)
+end)
+
+SXState.musicPlayBtn = makeMusicImageBtn("MusicPlayPauseButton", MUSIC_ICON_ASSETS.Play, 68, function()
+	local track = MUSIC_PLAYLIST[ SXState.musicIndex or 1 ]
 	if not track or not track.SoundId or track.SoundId == "rbxassetid://0" then
 		SXState.musicTitleLabel.Text = "ISI SOUND ID!"
 		return
 	end
 	if SXState.musicPlaying then
-		SXState.musicSound:Pause()
+		pcall(function() SXState.musicSound:Pause() end)
 		SXState.musicPlaying = false
 	else
 		if SXState.musicSound.SoundId ~= track.SoundId then
 			loadMusicTrack(SXState.musicIndex, true)
 			return
 		end
-		SXState.musicSound:Resume()
-		if not SXState.musicSound.IsPlaying then SXState.musicSound:Play() end
-		SXState.musicPlaying = true
+		local ok = pcall(function()
+			if SXState.musicSound.IsPlaying then return end
+			SXState.musicSound:Resume()
+			if not SXState.musicSound.IsPlaying then SXState.musicSound:Play() end
+		end)
+		SXState.musicPlaying = ok and SXState.musicSound.IsPlaying
 	end
-	SXState.musicPlayBtn.Text = SXState.musicPlaying and "⏸" or "▶"
+	updateMusicPlayIcon()
 end)
-makeMusicBtn("⏭", 30, function() loadMusicTrack(SXState.musicIndex + 1, true) end)
-SXState.musicMuteBtn = makeMusicBtn("🔊", 6, function()
+
+SXState.musicNextBtn = makeMusicImageBtn("MusicNextButton", MUSIC_ICON_ASSETS.Next, 38, function()
+	loadMusicTrack((SXState.musicIndex or 1) + 1, true)
+end)
+
+SXState.musicMuteBtn = makeMusicTextBtn("MusicMuteButton", "♪", 8, function()
 	SXState.musicMuted = not SXState.musicMuted
 	if SXState.musicSound then SXState.musicSound.Volume = SXState.musicMuted and 0 or 0.55 end
-	SXState.musicMuteBtn.Text = SXState.musicMuted and "🔇" or "🔊"
+	if SXState.musicMuteBtn then
+		SXState.musicMuteBtn.Text = SXState.musicMuted and "×" or "♪"
+	end
 end)
 
 SXState.musicSound.Ended:Connect(function()
 	if alive and SXState.musicPlaying then
-		loadMusicTrack(SXState.musicIndex + 1, true)
+		loadMusicTrack((SXState.musicIndex or 1) + 1, true)
 	end
 end)
 loadMusicTrack(1, false)
 
-local musicOverlayEnabled = true
+-- Lightweight visualizer: updates bar geometry directly (no per-frame Tween creation).
+-- PlaybackLoudness drives the amplitude when available; a soft idle wave remains visible.
+SXState.musicVisualizerConn = RunService.RenderStepped:Connect(function(dt)
+	if not musicBar or not musicBar.Parent then
+		if SXState.musicVisualizerConn then
+			SXState.musicVisualizerConn:Disconnect()
+			SXState.musicVisualizerConn = nil
+		end
+		return
+	end
+	SXState.musicVisualizerElapsed = (SXState.musicVisualizerElapsed or 0) + math.min(math.max(dt, 0), 0.05)
+	local clockNow = SXState.musicVisualizerElapsed
+	local loudness = 0
+	if SXState.musicPlaying and SXState.musicSound and SXState.musicSound.IsPlaying then
+		local ok, playbackLoudness = pcall(function() return SXState.musicSound.PlaybackLoudness end)
+		if ok then loudness = math.clamp((playbackLoudness or 0) / 320, 0, 1) end
+	end
+	for index, bar in ipairs(SXState.musicVisualizerBars) do
+		if bar and bar.Parent then
+			local phase = clockNow * (SXState.musicPlaying and 7.5 or 2.8) + index * 0.72
+			local wave = (math.sin(phase) + math.sin(phase * 0.47 + 1.2) * 0.45 + 1.45) / 2.9
+			local amount = SXState.musicPlaying and (0.18 + loudness * 0.82) or 0.24
+			local height = math.clamp(4 + wave * (SXState.musicPlaying and 25 or 8) * amount, 3, 30)
+			bar.Size = UDim2.fromOffset(isSmall and 2 or 3, height)
+		end
+	end
+end)
+
+SXState.musicOverlayEnabled = true
 
 local function setMusicBarVisible(show)
 	if not musicBar or not musicBar.Parent then return end
-	if show and not musicOverlayEnabled then return end
+	if show and not SXState.musicOverlayEnabled then return end
 	if show then
 		musicBar.Visible = true
 		if animationEnabled then
-			musicBar.Position = UDim2.new(0.5, 0, 0, -48)
-			playTween(musicBar, 0.28, {Position = UDim2.new(0.5, 0, 0, 10)}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			musicBar.Position = UDim2.new(0.5, 0, 0, -68)
+			playTween(musicBar, 0.28, {Position = UDim2.new(0.5, 0, 0, 8)}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 		else
-			musicBar.Position = UDim2.new(0.5, 0, 0, 10)
+			musicBar.Position = UDim2.new(0.5, 0, 0, 8)
 		end
 	else
 		if animationEnabled then
-			local tw = playTween(musicBar, 0.18, {Position = UDim2.new(0.5, 0, 0, -48)}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			local tw = playTween(musicBar, 0.18, {Position = UDim2.new(0.5, 0, 0, -68)}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 			if tw then
 				tw.Completed:Connect(function()
-					if alive and (windowHidden or minimized or not musicOverlayEnabled) then
-						musicBar.Visible = false
-					end
+					if alive and (windowHidden or minimized or not SXState.musicOverlayEnabled) then musicBar.Visible = false end
 				end)
 			else
 				musicBar.Visible = false
 			end
 		else
-			musicBar.Position = UDim2.new(0.5, 0, 0, -48)
+			musicBar.Position = UDim2.new(0.5, 0, 0, -68)
 			musicBar.Visible = false
 		end
 	end
 end
+SXState.setMusicBarVisible = setMusicBarVisible
 
+-- The top music overlay is a compact 3D card too; its full-screen SurfaceGui
+-- canvas preserves the top anchor and the existing slide-in/slide-out tweens.
+SXState.musicBar.BackgroundTransparency = 1
+SXState.musicBar:SetAttribute("SX_UsesBackgroundImage", true)
+SXState.musicBarCard3D = SXState.createCard3DTiltSurface(
+	musicBar,
+	SurfaceRoot,
+	musicBar.Position,
+	musicBar.Size,
+	nil,
+	{canvasMode = "viewport", menuKey = "TopMusicOverlay", maxAngle = 7, springSpeed = 19, springDamping = 0.88}
+)
+end
 -- ============================================================
 -- MAIN WINDOW (0.214 x 0.431 • [ALDY-OBSIDIAN-SHIMMER])
 -- ============================================================
-mainWindow = new("CanvasGroup", {
+mainWindow = new("Frame", {
 	Name = "MainWindow",
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = savedPosition,
 	Size = savedSize,
 	BackgroundColor3 = palette.bg,
 	BackgroundTransparency = palette.bgTrans,
-	GroupTransparency = 0,
 	BorderSizePixel = 0,
 	ClipsDescendants = true,
 	Visible = false,
 	Active = true,
-}, ScreenGui)
+}, SurfaceRoot)
+if attachMenuBg then attachMenuBg(mainWindow, "SectorXMain", false) end
+
+-- The menu background image is the only background surface. No extra
+-- full-size transparent frame is inserted behind the window.
+mainWindow.BackgroundTransparency = 1
+-- Main menu uses the true 3D SurfaceGui card below, not the old 2D pressure overlay.
+SXState.menuTilt = nil
+SXState.menuTiltConnection = nil
 bindTheme(mainWindow, "BackgroundColor3", "bg")
-bindTheme(mainWindow, "BackgroundTransparency", "bgTrans")
-corner(mainWindow, 14)
+corner(mainWindow, SX_MENU_BG_CONFIG.CORNER_RADIUS)
 addOuterStroke(mainWindow, 1.6, 1.6)
-addGlossLayer(mainWindow, 2)
+addGlossLayer(mainWindow, 3)
 
 mainZoom = new("UIScale", {Name = "ZoomScale", Scale = 0.65}, mainWindow)
 
@@ -26827,33 +30254,55 @@ local sidebar = new("Frame", {
 	Position = UDim2.fromScale(0, 0),
 	Size = UDim2.fromScale(0.26, 1),
 	BackgroundColor3 = palette.sidebar,
-	BackgroundTransparency = palette.sidebarTrans,
+	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
-	Active = true,
-	ZIndex = 5,
+	Active = false,
+	ClipsDescendants = true,
+	Visible = true,
+	ZIndex = 8,
 }, mainWindow)
 bindTheme(sidebar, "BackgroundColor3", "sidebar")
-bindTheme(sidebar, "BackgroundTransparency", "sidebarTrans")
-corner(sidebar, 14)
+sidebar.BackgroundTransparency = 1
+-- Match the outer left corners. The seam cover is a sibling of Sidebar, not a
+-- child: a full-height Frame inside Sidebar would be consumed by UIListLayout
+-- and push the navigation buttons out of the visible area.
+corner(sidebar, SX_MENU_BG_CONFIG.CORNER_RADIUS)
+SXState.sidebarSeamFill = new("Frame", {
+	Name = "SidebarSquareSeam",
+	Position = UDim2.new(0.26, -SX_MENU_BG_CONFIG.CORNER_RADIUS, 0, 0),
+	Size = UDim2.new(0, SX_MENU_BG_CONFIG.CORNER_RADIUS, 1, 0),
+	BackgroundColor3 = palette.sidebar,
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Active = false,
+	Selectable = false,
+	ZIndex = 6,
+}, mainWindow)
+-- The seam is retained as a non-visible layout sibling for backwards safety;
+-- it no longer paints a separate dark strip behind the navigation.
+SXState.sidebarSeamFill.BackgroundTransparency = 1
 
 local sideTitle = new("TextLabel", {
 	Name = "SideTitle",
-	Size = UDim2.fromScale(1, 0.14),
+	Size = UDim2.new(1, 0, 0, 48),
 	BackgroundTransparency = 1,
 	Text = "SECTOR\nX",
 	TextColor3 = palette.accent,
 	Font = Enum.Font.GothamBlack,
 	TextScaled = true,
 	LayoutOrder = 0,
-	ZIndex = 6,
+	ZIndex = 11,
+	Visible = true,
 }, sidebar)
 bindTheme(sideTitle, "TextColor3", "accent")
 addShimmer(sideTitle, 2.0, 0.0)
 
 new("UIPadding", {PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5)}, sidebar)
 new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Vertical,
 	Padding = UDim.new(0, 6),
 	HorizontalAlignment = Enum.HorizontalAlignment.Center,
+	VerticalAlignment = Enum.VerticalAlignment.Top,
 	SortOrder = Enum.SortOrder.LayoutOrder,
 }, sidebar)
 
@@ -26863,14 +30312,31 @@ topBar = new("Frame", {
 	Position = UDim2.fromScale(0.28, 0.015),
 	Size = UDim2.fromScale(0.695, 0.07),
 	BackgroundTransparency = 1,
-	Active = true,
+	Active = false, -- Parent never captures clicks intended for header controls.
 	ZIndex = 20,
 }, mainWindow)
 
-local headerDragLabel = textLabel(topBar, "DRAG", UDim2.fromScale(0, 0), UDim2.new(1, -46, 1, 0), 9, "muted", Enum.Font.GothamBold)
-headerDragLabel.ZIndex = 20
+-- Dedicated drag handle. It intentionally stops before the minimize/close buttons,
+-- so clicking those controls can never start a window drag.
+-- The handle is intentionally text-free; it remains active only as an input surface.
+local headerDragLabel = new("TextButton", {
+	Name = "HeaderDragHandle",
+	Position = UDim2.fromScale(0, 0),
+	Size = UDim2.new(1, -46, 1, 0),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Text = "",
+	TextColor3 = palette.muted,
+	TextSize = 9,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Font = Enum.Font.GothamBold,
+	AutoButtonColor = false,
+	Active = true,
+	Selectable = false,
+	ZIndex = 20,
+}, topBar)
 
-local function headerButton(text, rightOffset, callback)
+local function headerButton(text, rightOffset)
 	local button = new("TextButton", {
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -rightOffset, 0.5, 0),
@@ -26881,6 +30347,8 @@ local function headerButton(text, rightOffset, callback)
 		TextSize = 12,
 		Font = Enum.Font.GothamBold,
 		AutoButtonColor = false,
+		Active = true,
+		Selectable = false,
 		BorderSizePixel = 0,
 		ZIndex = 21,
 	}, topBar)
@@ -26888,12 +30356,13 @@ local function headerButton(text, rightOffset, callback)
 	bindTheme(button, "TextColor3", "text")
 	corner(button, 5)
 	addOuterStroke(button, 1, 1.6)
-	bindClick(button, callback)
+	-- Jangan panggil bindClick di sini dengan callback kosong.
+	-- Action sebenarnya dipasang setelah setMinimized/setWindowVisible didefinisikan.
 	return button
 end
 
-local minimizeButton = headerButton("−", 22, function() end)
-local closeButton = headerButton("×", 0, function() end)
+local minimizeButton = headerButton("−", 22)
+local closeButton = headerButton("×", 0)
 
 -- CONTENT AREA (NO UISTROKE IN SCROLLING)
 local contentPanel = new("Frame", {
@@ -26960,8 +30429,22 @@ contentScroll = new("ScrollingFrame", {
 	Active = true,
 	ZIndex = 6,
 }, contentPanel)
+
+-- Explicit clipping at every layer that owns a viewport. This prevents long
+-- EXE/FPP/Settings pages from drawing outside the rounded main window.
+mainWindow.ClipsDescendants = true
+contentPanel.ClipsDescendants = true
+contentScroll.ClipsDescendants = true
+sidebar.ClipsDescendants = true
+
 local contentLayout = new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, contentScroll)
 new("UIPadding", {PaddingBottom = UDim.new(0, 18)}, contentScroll)
+
+for _, clipTarget in ipairs({mainWindow, contentPanel, contentScroll, sidebar}) do
+	if clipTarget and clipTarget:IsA("GuiObject") then
+		clipTarget.ClipsDescendants = true
+	end
+end
 
 resizeHandle = new("TextButton", {
 	Name = "ResizeHandle",
@@ -26984,6 +30467,26 @@ bindTheme(resizeHandle, "TextColor3", "accent")
 corner(resizeHandle, 5)
 applyBindableHoverSize(resizeHandle, 1.1, 0.92)
 
+-- Convert the existing complete MainWindow tree into a real 3D card surface.
+-- All original buttons, scrolling frames, text boxes and callbacks stay intact.
+SXState.card3DTilt = SXState.createCard3DTiltSurface(
+	mainWindow,
+	SurfaceRoot,
+	savedPosition,
+	savedSize,
+	mainSizeConstraint,
+	{
+		canvasMode = "panel",
+		menuKey = "SectorXMain",
+		primaryController = true,
+	}
+)
+if SXState.card3DTilt then
+	SXState.card3DTiltCleanup = SXState.card3DTilt.cleanup
+else
+	warn("[SECTOR X] 3D card unavailable; MainWindow remains in SurfaceRoot fallback mode.")
+end
+
 floatingButton = new("ImageButton", {
 	Name = "SectorXFloatingMonogram",
 	AnchorPoint = Vector2.new(0.5, 0.5),
@@ -27001,7 +30504,7 @@ floatingButton = new("ImageButton", {
 	BorderSizePixel = 0,
 	Visible = false,
 	ZIndex = 120,
-}, ScreenGui)
+}, SurfaceRoot)
 corner(floatingButton, 24)
 addOuterStroke(floatingButton, 1.5, 1.8)
 applyBindableHoverSize(floatingButton, 1.08, 0.92)
@@ -27022,13 +30525,13 @@ reopenButton = new("TextButton", {
 	BorderSizePixel = 0,
 	Visible = false,
 	ZIndex = 110,
-}, ScreenGui)
+}, SurfaceRoot)
 bindTheme(reopenButton, "BackgroundColor3", "bg")
 bindTheme(reopenButton, "TextColor3", "accent")
 corner(reopenButton, 8)
 addOuterStroke(reopenButton, 1.4, 1.7)
 
-notificationLayer = new("Frame", {Name = "NotificationLayer", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 300}, ScreenGui)
+notificationLayer = new("Frame", {Name = "NotificationLayer", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 300}, SurfaceRoot)
 
 local function notify(message, kind)
 	if not alive or not notificationsEnabled then return end
@@ -27068,11 +30571,53 @@ local function notify(message, kind)
 end
 
 -- LIVE THEME SWITCHER
+-- ==================== [ALDY SECTOR X - THEME ENGINE / LIVE THEME BINDINGS] ====================
 local function applyTheme(themeKey)
 	local target = THEMES[themeKey]
 	if not target then return end
 	currentThemeKey = themeKey
 	for k, v in pairs(target) do COLORS[k] = v end
+
+	-- Keep every auxiliary menu on the same active Sector X palette.
+	SHINY_UI.MAIN_BG = COLORS.bg
+	SHINY_UI.PANEL_BG = COLORS.panel
+	SHINY_UI.BTN_BG = COLORS.buttonBase
+	SHINY_UI.BTN_HOVER = COLORS.buttonHover
+	SHINY_UI.BTN_ACTIVE = COLORS.buttonActive
+	SHINY_UI.INPUT_BG = COLORS.input
+	SHINY_UI.BORDER = COLORS.border
+	SHINY_UI.TEXT = COLORS.text
+	SHINY_UI.MUTED = COLORS.muted
+	SHINY_UI.GREEN = COLORS.green
+	SHINY_UI.AMBER = COLORS.amber
+	SHINY_UI.RED = COLORS.red
+	SHINY_UI.ROOT_TRANSPARENCY = COLORS.bgTrans
+	SHINY_UI.PANEL_TRANSPARENCY = COLORS.panelTrans
+	SHINY_UI.BUTTON_TRANSPARENCY = math.clamp(COLORS.cardTrans * 0.5, 0, 0.22)
+	SHINY_UI.INPUT_TRANSPARENCY = math.min(COLORS.panelTrans, 0.18)
+	if SXState.styledMenuRoots then
+		for container in pairs(SXState.styledMenuRoots) do
+			if container and container.Parent then
+				sxStyleMenuObject(container, true)
+				for _, descendant in ipairs(container:GetDescendants()) do
+					sxStyleMenuObject(descendant, descendant == container:FindFirstChildOfClass("UIStroke"))
+				end
+			else
+				SXState.styledMenuRoots[container] = nil
+			end
+		end
+	end
+	if SXState.menuDepthStates then
+		for _, depthState in pairs(SXState.menuDepthStates) do
+			if depthState and depthState.gradient then
+				depthState.gradient.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, COLORS.bg),
+					ColorSequenceKeypoint.new(0.48, COLORS.panel),
+					ColorSequenceKeypoint.new(1, COLORS.bg),
+				})
+			end
+		end
+	end
 
 	for i = #themeBindings, 1, -1 do
 		local b = themeBindings[i]
@@ -27092,7 +30637,7 @@ local function applyTheme(themeKey)
 end
 
 -- ============================================================
--- FLY, WALKSPEED, ESP, X-RAY, ADMIN SCANNER, CHAT AUDIT, DEX
+-- FLY (STEALTH VELOCITY - ANTI RUBBERBAND), WALKSPEED, ESP, X-RAY
 -- ============================================================
 local function getFlyInput()
 	local cameraNow = Workspace.CurrentCamera
@@ -27115,10 +30660,11 @@ local function getFlyInput()
 	return direction, look, UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
 end
 
+-- ==================== [ALDY SECTOR X - FLY / MOBILE TOUCH CONTROLS] ====================
 local function createFlyTouchControls()
 	if not UserInputService.TouchEnabled then return end
 	if SXState.flyTouchPanel and SXState.flyTouchPanel.Parent then SXState.flyTouchPanel.Visible = true; return end
-	SXState.flyTouchPanel = new("Frame", {Name = "ALDY_FlyTouchControls", AnchorPoint = Vector2.new(1, 1), Position = UDim2.fromScale(0.98, 0.94), Size = UDim2.fromScale(0.16, 0.22), BackgroundTransparency = 1, ZIndex = 980}, ScreenGui)
+	SXState.flyTouchPanel = new("Frame", {Name = "ALDY_FlyTouchControls", AnchorPoint = Vector2.new(1, 1), Position = UDim2.fromScale(0.98, 0.94), Size = UDim2.fromScale(0.16, 0.22), BackgroundTransparency = 1, ZIndex = 980}, SurfaceRoot)
 	local function makeVerticalButton(name, text, y, value)
 		local button = new("TextButton", {Name = name, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, y), Size = UDim2.fromScale(0.78, 0.43), BackgroundColor3 = COLORS.buttonBase, Text = text, TextColor3 = COLORS.text, Font = Enum.Font.GothamBold, AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 981}, SXState.flyTouchPanel)
 		corner(button, 9)
@@ -27132,38 +30678,390 @@ end
 local function stopFlyInternal(silent)
 	SXState.flyActive = false; SXState.flyTouchVertical = 0
 	if SXState.flyInputConnection then SXState.flyInputConnection:Disconnect(); SXState.flyInputConnection = nil end
-	if SXState.flyVelocity then pcall(function() SXState.flyVelocity:Destroy() end); SXState.flyVelocity = nil end
-	if SXState.flyGyro then pcall(function() SXState.flyGyro:Destroy() end); SXState.flyGyro = nil end
-	if SXState.flyAttachment then pcall(function() SXState.flyAttachment:Destroy() end); SXState.flyAttachment = nil end
-	local h = SXState.flyHumanoid; SXState.flyHumanoid = nil; SXState.flyRoot = nil
-	if h and h.Parent then pcall(function() h.AutoRotate = SXState.flyOldAutoRotate; if h.Health > 0 then h:ChangeState(Enum.HumanoidStateType.GettingUp) end end) end
+	local r = SXState.flyRoot
+	local h = SXState.flyHumanoid
+	SXState.flyHumanoid = nil; SXState.flyRoot = nil
+	if r and r.Parent then
+		pcall(function()
+			r.AssemblyLinearVelocity = Vector3.zero
+			r.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+	if h and h.Parent then
+		pcall(function()
+			h.AutoRotate = SXState.flyOldAutoRotate
+		end)
+	end
 	if SXState.flyTouchPanel then SXState.flyTouchPanel.Visible = false end
-	if not silent and alive then notify("FLY DISABLED.", "success"); if currentTab == "EXE" and renderPage then task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end) end end
+	if not silent and alive then
+		notify("FLY DISABLED.", "success")
+		if currentTab == "EXE" and renderPage then
+			task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end)
+		end
+	end
 end
 SXState.stopLocalFly = stopFlyInternal
+
+local function stopFlyInternal(silent)
+	SXState.flyActive = false; SXState.flyTouchVertical = 0
+	if SXState.flyInputConnection then SXState.flyInputConnection:Disconnect(); SXState.flyInputConnection = nil end
+	local r = SXState.flyRoot
+	local h = SXState.flyHumanoid
+	SXState.flyHumanoid = nil; SXState.flyRoot = nil
+	if r and r.Parent then
+		pcall(function()
+			r.AssemblyLinearVelocity = Vector3.zero
+			r.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+	if h and h.Parent then
+		pcall(function()
+			h.PlatformStand = false
+			h.AutoRotate = SXState.flyOldAutoRotate
+			h:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end)
+	end
+	if SXState.flyTouchPanel then SXState.flyTouchPanel.Visible = false end
+	if not silent and alive then
+		notify("FLY DISABLED.", "success")
+		if currentTab == "EXE" and renderPage then
+			task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end)
+		end
+	end
+end
+SXState.stopLocalFly = stopFlyInternal
+
+local function stopFlyInternal(silent)
+	SXState.flyActive = false
+	SXState.flyTouchVertical = 0
+
+	if SXState.flyInputConnection then
+		SXState.flyInputConnection:Disconnect()
+		SXState.flyInputConnection = nil
+	end
+
+	if SXState.flyAlignOri then
+		pcall(function() SXState.flyAlignOri:Destroy() end)
+		SXState.flyAlignOri = nil
+	end
+	if SXState.flyAttach then
+		pcall(function() SXState.flyAttach:Destroy() end)
+		SXState.flyAttach = nil
+	end
+
+	local r = SXState.flyRoot
+	local h = SXState.flyHumanoid
+	SXState.flyHumanoid = nil
+	SXState.flyRoot = nil
+
+	if r and r.Parent then
+		pcall(function()
+			local oldAlign = r:FindFirstChild("SX_FlyAlignOri")
+			if oldAlign then oldAlign:Destroy() end
+			local oldAtt = r:FindFirstChild("SX_FlyAttach")
+			if oldAtt then oldAtt:Destroy() end
+			r.AssemblyLinearVelocity = Vector3.zero
+			r.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+
+	if h and h.Parent then
+		pcall(function()
+			h:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+			h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+			h.PlatformStand = false
+			h.Sit = false
+			h.AutoRotate = (SXState.flyOldAutoRotate ~= nil) and SXState.flyOldAutoRotate or true
+			h:ChangeState(Enum.HumanoidStateType.Running)
+		end)
+	end
+
+	if SXState.flyTouchPanel then SXState.flyTouchPanel.Visible = false end
+	if not silent and alive then
+		notify("FLY DISABLED.", "success")
+		if currentTab == "EXE" and renderPage then
+			task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end)
+		end
+	end
+end
+SXState.stopLocalFly = stopFlyInternal
+
+local function getCameraFlatForward(cam)
+	local look = cam.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude > 0.01 then
+		return flat.Unit
+	end
+
+	-- Fallback saat kamera mendongak/menunduk lurus agar tetap menghadap depan kamera
+	local fallback = Vector3.yAxis:Cross(cam.CFrame.RightVector)
+	fallback = Vector3.new(fallback.X, 0, fallback.Z)
+	if fallback.Magnitude > 0.01 then
+		return fallback.Unit
+	end
+
+	return nil
+end
+
+local function stopFlyInternal(silent)
+	-- 1. Matikan flag duluan agar loop Heartbeat & RenderStepped langsung berhenti
+	SXState.flyActive = false
+
+	-- 2. Putus semua koneksi loop
+	if SXState.flyInputConnection then
+		SXState.flyInputConnection:Disconnect()
+		SXState.flyInputConnection = nil
+	end
+	if SXState.flyRenderConnection then
+		SXState.flyRenderConnection:Disconnect()
+		SXState.flyRenderConnection = nil
+	end
+
+	-- 3. Hapus AlignOrientation & Attachment (termasuk sisa yang mungkin tertinggal di root)
+	if SXState.flyAlignOri then
+		SXState.flyAlignOri:Destroy()
+		SXState.flyAlignOri = nil
+	end
+	if SXState.flyAttach then
+		SXState.flyAttach:Destroy()
+		SXState.flyAttach = nil
+	end
+
+	local character = LocalPlayer.Character
+	local root = SXState.flyRoot or (character and character:FindFirstChild("HumanoidRootPart"))
+	local humanoid = SXState.flyHumanoid or (character and character:FindFirstChildOfClass("Humanoid"))
+
+	if root and root.Parent then
+		for _, child in ipairs(root:GetChildren()) do
+			if child.Name == "SX_FlyAlignOri" or child.Name == "SX_FlyAttach" then
+				child:Destroy()
+			end
+		end
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+
+	-- 4. Pulihkan Humanoid agar kembali normal (cegah bug moonwalk/terkunci)
+	if humanoid and humanoid.Parent then
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+		humanoid.PlatformStand = false
+		humanoid.AutoRotate = true
+	end
+
+	SXState.flyRoot = nil
+	SXState.flyHumanoid = nil
+
+	-- Sesuaikan nama fungsi pembersih tombol touch kamu jika berbeda
+	if destroyFlyTouchControls then
+		destroyFlyTouchControls()
+	end
+
+	if not silent then
+		notify("FLY DISABLED.", "info")
+	end
+end
+
+local function getCameraFlatForward(cam)
+	local look = cam.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude > 0.01 then
+		return flat.Unit
+	end
+
+	-- Fallback saat kamera mendongak/menunduk lurus agar tetap menghadap depan kamera
+	local fallback = Vector3.yAxis:Cross(cam.CFrame.RightVector)
+	fallback = Vector3.new(fallback.X, 0, fallback.Z)
+	if fallback.Magnitude > 0.01 then
+		return fallback.Unit
+	end
+
+	return nil
+end
+
+local function stopFlyInternal(silent)
+	-- 1. Matikan flag duluan agar loop Heartbeat & RenderStepped langsung berhenti
+	SXState.flyActive = false
+
+	-- 2. Putus semua koneksi loop
+	if SXState.flyInputConnection then
+		SXState.flyInputConnection:Disconnect()
+		SXState.flyInputConnection = nil
+	end
+	if SXState.flyRenderConnection then
+		SXState.flyRenderConnection:Disconnect()
+		SXState.flyRenderConnection = nil
+	end
+
+	-- 3. Hapus AlignOrientation & Attachment (termasuk sisa yang mungkin tertinggal di root)
+	if SXState.flyAlignOri then
+		SXState.flyAlignOri:Destroy()
+		SXState.flyAlignOri = nil
+	end
+	if SXState.flyAttach then
+		SXState.flyAttach:Destroy()
+		SXState.flyAttach = nil
+	end
+
+	local character = LocalPlayer.Character
+	local root = SXState.flyRoot or (character and character:FindFirstChild("HumanoidRootPart"))
+	local humanoid = SXState.flyHumanoid or (character and character:FindFirstChildOfClass("Humanoid"))
+
+	if root and root.Parent then
+		for _, child in ipairs(root:GetChildren()) do
+			if child.Name == "SX_FlyAlignOri" or child.Name == "SX_FlyAttach" then
+				child:Destroy()
+			end
+		end
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+
+	-- 4. Pulihkan Humanoid agar kembali normal (cegah bug moonwalk/terkunci)
+	if humanoid and humanoid.Parent then
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+		humanoid.PlatformStand = false
+		humanoid.AutoRotate = true
+	end
+
+	SXState.flyRoot = nil
+	SXState.flyHumanoid = nil
+
+	-- Sesuaikan nama fungsi pembersih tombol touch kamu jika berbeda
+	if destroyFlyTouchControls then
+		destroyFlyTouchControls()
+	end
+
+	if not silent then
+		notify("FLY DISABLED.", "info")
+	end
+end
 
 local function startLocalFly()
 	local character = LocalPlayer.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	local root = character and character:FindFirstChild("HumanoidRootPart")
-	if not humanoid or not root or humanoid.Health <= 0 then notify("Karakter belum siap.", "error"); return false end
-	stopFlyInternal(true); SXState.flyHumanoid = humanoid; SXState.flyRoot = root; SXState.flyOldAutoRotate = humanoid.AutoRotate
-	local ok, err = pcall(function()
-		SXState.flyAttachment = Instance.new("Attachment"); SXState.flyAttachment.Parent = root
-		SXState.flyVelocity = Instance.new("LinearVelocity"); SXState.flyVelocity.Attachment0 = SXState.flyAttachment; SXState.flyVelocity.RelativeTo = Enum.ActuatorRelativeTo.World; SXState.flyVelocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector; SXState.flyVelocity.ForceLimitMode = Enum.ForceLimitMode.Magnitude; SXState.flyVelocity.ForceLimitsEnabled = true; SXState.flyVelocity.MaxForce = 1e8; SXState.flyVelocity.VectorVelocity = Vector3.zero; SXState.flyVelocity.Parent = root
-		SXState.flyGyro = Instance.new("AlignOrientation"); SXState.flyGyro.Mode = Enum.OrientationAlignmentMode.OneAttachment; SXState.flyGyro.Attachment0 = SXState.flyAttachment; SXState.flyGyro.MaxTorque = 1e8; SXState.flyGyro.Responsiveness = 50; SXState.flyGyro.CFrame = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or root.CFrame; SXState.flyGyro.Parent = root
-		humanoid.AutoRotate = false; humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+	if not humanoid or not root or humanoid.Health <= 0 then
+		notify("Karakter belum siap.", "error")
+		return false
+	end
+
+	stopFlyInternal(true)
+
+	SXState.flyHumanoid = humanoid
+	SXState.flyRoot = root
+	SXState.flyActive = true
+	createFlyTouchControls()
+
+	-- Cegah masuk animasi jatuh tanpa membekukan karakter dengan PlatformStand
+	humanoid.AutoRotate = false
+	humanoid.PlatformStand = false
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+	humanoid:ChangeState(Enum.HumanoidStateType.Running)
+
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	if animator then
+		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+			local trackName = string.lower(track.Name or "")
+			if string.find(trackName, "fall", 1, true) or string.find(trackName, "jump", 1, true) then
+				track:Stop(0.1)
+			end
+		end
+	end
+
+	-- Reset putaran sisa cukup sekali di awal
+	root.AssemblyAngularVelocity = Vector3.zero
+
+	-- Gunakan AlignOrientation dengan RigidityEnabled agar badan selalu mengunci arah depan kamera
+	local attach = Instance.new("Attachment")
+	attach.Name = "SX_FlyAttach"
+	attach.Parent = root
+
+	local alignOri = Instance.new("AlignOrientation")
+	alignOri.Name = "SX_FlyAlignOri"
+	alignOri.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	alignOri.Attachment0 = attach
+	alignOri.PrimaryAxisOnly = false
+	alignOri.MaxTorque = math.huge
+	alignOri.MaxAngularVelocity = math.huge
+	alignOri.Responsiveness = 200
+	alignOri.RigidityEnabled = true -- Ubah ke false jika ingin putaran sedikit lebih halus
+
+	local cam = Workspace.CurrentCamera
+	local initForward = cam and getCameraFlatForward(cam)
+	if not initForward then
+		local initLook = root.CFrame.LookVector
+		local initFlat = Vector3.new(initLook.X, 0, initLook.Z)
+		initForward = (initFlat.Magnitude > 0.01) and initFlat.Unit or Vector3.new(0, 0, -1)
+	end
+	alignOri.CFrame = CFrame.lookAt(Vector3.zero, initForward)
+	alignOri.Parent = root
+
+	SXState.flyAttach = attach
+	SXState.flyAlignOri = alignOri
+
+	-- Sinkronkan arah badan di RenderStepped agar selalu selaras dengan kamera & Shift Lock
+	SXState.flyRenderConnection = RunService.RenderStepped:Connect(function()
+		if not alive or not SXState.flyActive then
+			if SXState.flyRenderConnection then
+				SXState.flyRenderConnection:Disconnect()
+				SXState.flyRenderConnection = nil
+			end
+			return
+		end
+
+		local h = SXState.flyHumanoid
+		local align = SXState.flyAlignOri
+		if not align or not align.Parent then return end
+
+		if h and h.AutoRotate then
+			h.AutoRotate = false
+		end
+
+		local currentCam = Workspace.CurrentCamera
+		if currentCam then
+			local forward = getCameraFlatForward(currentCam)
+			if forward then
+				align.CFrame = CFrame.lookAt(Vector3.zero, forward)
+			end
+		end
 	end)
-	if not ok then stopFlyInternal(true); notify("Gagal Fly: " .. tostring(err), "error"); return false end
-	SXState.flyActive = true; createFlyTouchControls()
-	SXState.flyInputConnection = RunService.Heartbeat:Connect(function()
+
+	local SPEED_MULTIPLIER = 1.6
+	local SMOOTHNESS = 0.65
+	local currentVel = root.AssemblyLinearVelocity
+
+	SXState.flyInputConnection = RunService.Heartbeat:Connect(function(dt)
 		if not alive or not SXState.flyActive then return end
-		if not SXState.flyRoot or not SXState.flyRoot.Parent or not SXState.flyHumanoid or SXState.flyHumanoid.Health <= 0 then stopFlyInternal(false); return end
+		local r = SXState.flyRoot
+		local h = SXState.flyHumanoid
+		if not r or not r.Parent or not h or h.Health <= 0 then
+			stopFlyInternal(false)
+			return
+		end
+
+		if h:GetState() == Enum.HumanoidStateType.Freefall then
+			h:ChangeState(Enum.HumanoidStateType.Running)
+		end
+
 		local dir, _, boost = getFlyInput()
-		if SXState.flyVelocity then SXState.flyVelocity.VectorVelocity = dir * (boost and SXState.flyBoostSpeed or SXState.flySpeed) end
-		if SXState.flyGyro and Workspace.CurrentCamera then SXState.flyGyro.CFrame = CFrame.lookAt(SXState.flyRoot.Position, SXState.flyRoot.Position + Workspace.CurrentCamera.CFrame.LookVector) end
+		local baseSpeed = boost and SXState.flyBoostSpeed or SXState.flySpeed
+		local speed = baseSpeed * SPEED_MULTIPLIER
+		local targetVel
+
+		if dir.Magnitude > 0.01 then
+			targetVel = dir * speed
+		else
+			local gravComp = (Workspace.Gravity or 196.2) * math.min(dt, 0.05) * 0.5
+			targetVel = Vector3.new(0, math.clamp(gravComp, 0.8, 2.2), 0)
+		end
+
+		currentVel = currentVel:Lerp(targetVel, SMOOTHNESS)
+		r.AssemblyLinearVelocity = currentVel
 	end)
-	notify("FLY ACTIVE. ↑↓ SPEED • SHIFT BOOST.", "success"); return true
+
+	notify("FLY ACTIVE. [ + / ] - SPEED • SHIFT BOOST.", "success")
+	return true
 end
 
 local function requestFlyToggle()
@@ -27177,6 +31075,7 @@ local function adjustFlySpeed(delta)
 	if currentTab == "EXE" and renderPage then task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end) end
 end
 
+-- ==================== [ALDY SECTOR X - WALK SPEED / MOVEMENT PRESETS] ====================
 local function applyWalkSpeed(silent)
 	local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
 	if not humanoid or humanoid.Health <= 0 then if not silent then notify("Humanoid belum siap.", "error") end; return false end
@@ -27268,6 +31167,7 @@ SXState.stopPlayerESP = function(silent)
 	if not silent and alive then notify("PLAYER ESP OFF.", "success"); if currentTab == "EXE" and renderPage then task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end) end end
 end
 
+-- ==================== [ALDY SECTOR X - PLAYER ESP] ====================
 local function startPlayerESP()
 	SXState.stopPlayerESP(true); SXState.espEnabled = true
 	local folder = Instance.new("Folder"); folder.Name = "ALDY_SECTOR_X_ESP"; folder.Parent = Workspace; SXState.espFolder = folder
@@ -27307,30 +31207,188 @@ local function isCharacterPart(part)
 	return false
 end
 
+-- ==================== [ALDY SECTOR X - X-RAY VISION] ====================
+-- Reveal hidden map geometry while excluding avatar, camera/UI helpers, and
+-- environment shells that would otherwise tint the entire camera view blue.
+-- Large map parts remain supported unless they are a near-camera screen overlay.
+-- Only BasePart.Transparency and Color are changed; camera occlusion state,
+-- Lighting, Sky, Atmosphere, Clouds, and Terrain are never modified.
+local XRAY_HIGHLIGHT_COLOR = Color3.fromRGB(137, 207, 240) -- light sky blue
+local XRAY_VISIBLE_TRANSPARENCY = 0.40
+local XRAY_NEAR_OVERLAY_DISTANCE = 36
+local XRAY_NEAR_OVERLAY_COVERAGE = 0.72
+
+local function isXRayEnvironmentPart(part)
+	local node = part
+	while node and node ~= Workspace do
+		local nodeName = string.lower(node.Name or "")
+		if string.find(nodeName, "skybox", 1, true)
+			or string.find(nodeName, "sky_dome", 1, true)
+			or string.find(nodeName, "skydome", 1, true)
+			or string.find(nodeName, "cloud", 1, true)
+			or string.find(nodeName, "weather", 1, true)
+			or string.find(nodeName, "atmosphere", 1, true)
+			or string.find(nodeName, "horizon", 1, true)
+			or string.find(nodeName, "backdrop", 1, true)
+			or string.find(nodeName, "environment", 1, true)
+			or string.find(nodeName, "sky_shell", 1, true) then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+local function getXRayScreenCoverage(part, camera)
+	if not camera then return 0 end
+	local viewport = camera.ViewportSize
+	if viewport.X <= 0 or viewport.Y <= 0 then return 0 end
+	local half = part.Size * 0.5
+	local minX, minY = math.huge, math.huge
+	local maxX, maxY = -math.huge, -math.huge
+	local frontCorners = 0
+
+	for sx = -1, 1, 2 do
+		for sy = -1, 1, 2 do
+			for sz = -1, 1, 2 do
+				local corner = part.CFrame:PointToWorldSpace(Vector3.new(half.X * sx, half.Y * sy, half.Z * sz))
+				local point = camera:WorldToViewportPoint(corner)
+				if point.Z > 0 then
+					frontCorners += 1
+					minX = math.min(minX, point.X)
+					minY = math.min(minY, point.Y)
+					maxX = math.max(maxX, point.X)
+					maxY = math.max(maxY, point.Y)
+				end
+			end
+		end
+	end
+
+	if frontCorners < 4 then return 0 end
+	local width = math.max(0, math.min(maxX, viewport.X) - math.max(minX, 0))
+	local height = math.max(0, math.min(maxY, viewport.Y) - math.max(minY, 0))
+	return (width * height) / (viewport.X * viewport.Y)
+end
+
+local function isXRayExcludedPart(part)
+	if not part or not part:IsA("BasePart") then return true end
+	if part == Workspace.Terrain or part:IsA("Terrain") then return true end
+	if part.Name == "ALDY_SECTOR_X_LOCAL_VORTEX" then return true end
+
+	-- Do not tint the local avatar or other character models.
+	if isCharacterPart(part) then return true end
+
+	-- Card3DTilt's invisible camera-facing carrier is a UI projection surface,
+	-- not map geometry. Exclude by owner/id attributes and stable name prefix.
+	if part:GetAttribute("SX_Card3DTiltOwner") == "ALDYBEEE_SECTOR_X" then return true end
+	if part:GetAttribute("SX_Card3DTiltId") ~= nil then return true end
+	local lowerName = string.lower(part.Name)
+	if string.find(lowerName, "sx_card3dtilt_adornee_", 1, true) == 1 then return true end
+
+	if isXRayEnvironmentPart(part) then return true end
+
+	local camera = Workspace.CurrentCamera
+	if camera then
+		-- Any invisible volume containing the camera is an occlusion shell,
+		-- not a useful hidden map part to reveal.
+		local cameraLocal = part.CFrame:PointToObjectSpace(camera.CFrame.Position)
+		local half = part.Size * 0.5
+		if math.abs(cameraLocal.X) <= half.X
+			and math.abs(cameraLocal.Y) <= half.Y
+			and math.abs(cameraLocal.Z) <= half.Z then
+			return true
+		end
+
+		-- Skip only full-screen/near-camera overlay planes. Large map parts remain
+		-- eligible unless their projected bounds nearly replace the whole view.
+		local coverage = getXRayScreenCoverage(part, camera)
+		local distance = (part.Position - camera.CFrame.Position).Magnitude
+		if coverage >= 0.92 then return true end
+		if distance <= XRAY_NEAR_OVERLAY_DISTANCE and coverage >= XRAY_NEAR_OVERLAY_COVERAGE then
+			return true
+		end
+	end
+	return false
+end
+
 local function applyXRayToPart(part)
-	if not SXState.xrayEnabled or not alive then return end
-	if not part:IsA("BasePart") or part:IsA("Terrain") or part.Name == "ALDY_SECTOR_X_LOCAL_VORTEX" or isCharacterPart(part) then return end
+	if not SXState.xrayEnabled or not alive or isXRayExcludedPart(part) then return end
 	if SXState.xrayOriginals[part] ~= nil then return end
-	local orig = part.Transparency; SXState.xrayOriginals[part] = orig
-	pcall(function() part.Transparency = orig >= 0.95 and 0.35 or 0.65 end)
+
+	local ok, originalTransparency, originalColor = pcall(function()
+		return part.Transparency, part.Color
+	end)
+	if not ok or type(originalTransparency) ~= "number" or typeof(originalColor) ~= "Color3" then return end
+
+	-- Reveal every fully invisible, eligible BasePart regardless of its size.
+	-- Do not use LocalTransparencyModifier: Roblox camera occlusion updates it.
+	if originalTransparency < 0.999 then return end
+
+	SXState.xrayOriginals[part] = {
+		Transparency = originalTransparency,
+		Color = originalColor,
+	}
+	pcall(function()
+		part.Color = XRAY_HIGHLIGHT_COLOR
+		part.Transparency = XRAY_VISIBLE_TRANSPARENCY
+	end)
 end
 
 SXState.stopXRay = function(silent)
 	SXState.xrayEnabled = false
-	if SXState.xrayAddedConn then pcall(function() SXState.xrayAddedConn:Disconnect() end); SXState.xrayAddedConn = nil end
-	for part, orig in pairs(SXState.xrayOriginals) do if part and part.Parent then pcall(function() part.Transparency = orig end) end end
+	if SXState.xrayAddedConn then
+		pcall(function() SXState.xrayAddedConn:Disconnect() end)
+		SXState.xrayAddedConn = nil
+	end
+
+	for part, original in pairs(SXState.xrayOriginals) do
+		if part and part.Parent and type(original) == "table" then
+			pcall(function()
+				part.Transparency = original.Transparency
+				part.Color = original.Color
+			end)
+		end
+	end
 	table.clear(SXState.xrayOriginals)
-	if not silent and alive then notify("X-RAY OFF.", "success"); if currentTab == "EXE" and renderPage then task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end) end end
+
+	if not silent and alive then
+		notify("X-RAY OFF.", "success")
+		if currentTab == "EXE" and renderPage then
+			task.defer(function()
+				if alive and currentTab == "EXE" then renderPage("EXE") end
+			end)
+		end
+	end
 end
 
 local function startXRay()
-	SXState.stopXRay(true); SXState.xrayEnabled = true
-	for _, o in ipairs(Workspace:GetDescendants()) do if o:IsA("BasePart") then applyXRayToPart(o) end end
-	SXState.xrayAddedConn = Workspace.DescendantAdded:Connect(function(o) if SXState.xrayEnabled and alive and o:IsA("BasePart") then applyXRayToPart(o) end end)
-	notify("X-RAY ACTIVE.", "success")
-	if currentTab == "EXE" and renderPage then task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end) end
+	SXState.stopXRay(true)
+	SXState.xrayEnabled = true
+	for _, object in ipairs(Workspace:GetDescendants()) do
+		if object:IsA("BasePart") then
+			applyXRayToPart(object)
+		end
+	end
+	SXState.xrayAddedConn = Workspace.DescendantAdded:Connect(function(object)
+		if SXState.xrayEnabled and alive and object:IsA("BasePart") then
+			applyXRayToPart(object)
+		end
+	end)
+	notify("X-RAY ACTIVE • HIDDEN MAP PARTS LIGHT BLUE (40% TRANSPARENCY).", "success")
+	if currentTab == "EXE" and renderPage then
+		task.defer(function()
+			if alive and currentTab == "EXE" then renderPage("EXE") end
+		end)
+	end
 end
-SXState.toggleXRay = function() if SXState.xrayEnabled then SXState.stopXRay(false) else startXRay() end end
+
+SXState.toggleXRay = function()
+	if SXState.xrayEnabled then
+		SXState.stopXRay(false)
+	else
+		startXRay()
+	end
+end
 
 local ADMIN_KEYWORDS = {"owner", "admin", "mod", "staff", "dev", "founder", "creator", "co-owner", "manager"}
 local function hasAdminKeyword(text)
@@ -27340,6 +31398,7 @@ local function hasAdminKeyword(text)
 	return false
 end
 
+-- ==================== [ALDY SECTOR X - SERVER ADMIN SCANNER] ====================
 local function scanServerAdmins()
 	notify("SCANNING SERVER FOR ADMIN...")
 	task.spawn(function()
@@ -27368,8 +31427,9 @@ local function scanServerAdmins()
 	end)
 end
 
--- TEXTCHATSERVICE SECURITY AUDIT (0.214 x 0.431 • OBSIDIAN SHIMMER)
+-- ==================== [ALDY SECTOR X - TEXTCHAT SERVICE SECURITY AUDIT] ====================
 local chatSecZoom
+-- ==================== [ALDY SECTOR X - TEXT CHAT AUDIT / SAFETY SCANNER] ====================
 local function closeChatSecScanner()
 	if not SXState.chatSecOverlay or not SXState.chatSecOverlay.Visible then return end
 	if animationEnabled and chatSecZoom then
@@ -27410,7 +31470,7 @@ local function runChatSecurityScan()
 		local okD, list = pcall(function() return container:GetDescendants() end)
 		if okD and type(list) == "table" then
 			for _, obj in ipairs(list) do
-				if (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) and not obj:IsDescendantOf(legacyFolder or ScreenGui) then
+				if (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) and not obj:IsDescendantOf(legacyFolder or SurfaceRoot) then
 					local fp = obj.Name; pcall(function() fp = obj:GetFullName() end)
 					local lp, ln = string.lower(fp), string.lower(obj.Name)
 					local isGame = false
@@ -27498,7 +31558,7 @@ local function openChatSecScanner()
 			Visible = false,
 			ZIndex = 560,
 			Active = false,
-		}, ScreenGui)
+		}, SurfaceRoot)
 
 		local panel = new("Frame", {
 			Name = "ChatSecPanel",
@@ -27744,6 +31804,7 @@ end
 -- ============================================================
 local findServerBuildObject = _findServerBuildObject
 
+-- ==================== [ALDY SECTOR X - LOCAL BUILDER / BUILDING EDITOR] ====================
 local function updateBuilderStatus()
 	if not SXState.builderStatus then return end
 	local selectedName = SXState.selectedBuildPart and SXState.selectedBuildPart.Parent and SXState.selectedBuildPart.Name or "NO OBJECT SELECTED"
@@ -27760,12 +31821,36 @@ local function clearBuildSelection()
 	if SXState.refreshBuildGizmo then SXState.refreshBuildGizmo() end
 end
 
+-- Ignore the invisible camera-facing geometry used to render Sector X CoreGui.
+-- These parts sit between the camera and the world; selecting one makes the
+-- builder highlight appear on/near the player's head instead of the clicked map object.
+local function isSectorProjectionPart(instance)
+	if typeof(instance) ~= "Instance" then return false end
+	local cursor = instance
+	while cursor and cursor ~= Workspace do
+		if cursor:IsA("BasePart") then
+			local name = cursor.Name or ""
+			if name == "ALDYBEEE_SECTOR_X_SURFACE_CANVAS_ADORNEE"
+				or string.match(name, "^SX_Card3DTilt_Adornee_") ~= nil
+				or cursor:GetAttribute("SX_SurfaceCanvasOwner") == "ALDYBEEE_SECTOR_X"
+				or cursor:GetAttribute("SX_Card3DTiltOwner") == "ALDYBEEE_SECTOR_X"
+				or cursor:GetAttribute("SX_SurfaceCanvasSession") ~= nil
+				or cursor:GetAttribute("SX_Card3DTiltSession") ~= nil then
+				return true
+			end
+		end
+		cursor = cursor.Parent
+	end
+	return false
+end
+
 local function isBuildablePart(part)
 	return typeof(part) == "Instance"
 		and part:IsA("BasePart")
 		and part.Parent ~= nil
 		and part:IsDescendantOf(Workspace)
 		and not isCharacterPart(part)
+		and not isSectorProjectionPart(part)
 end
 
 local function selectBuildPart(part)
@@ -27801,11 +31886,22 @@ local function selectBuildPartFromMouse()
 	local unitRay = cameraNow:ScreenPointToRay(mousePosition.X, mousePosition.Y)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = {LocalPlayer.Character}
+	local exclusions = {}
+	if LocalPlayer.Character then table.insert(exclusions, LocalPlayer.Character) end
+	params.FilterDescendantsInstances = exclusions
 	params.IgnoreWater = true
 	params.RespectCanCollide = false
-	local result = Workspace:Raycast(unitRay.Origin, unitRay.Direction * 2048, params)
-	if result and result.Instance and result.Instance:IsA("BasePart") then
+	local result
+	-- Skip any Sector X projection plane and continue the same ray into the world.
+	for _ = 1, 48 do
+		result = Workspace:Raycast(unitRay.Origin, unitRay.Direction * 2048, params)
+		if not result or not result.Instance then break end
+		if not isSectorProjectionPart(result.Instance) then break end
+		table.insert(exclusions, result.Instance)
+		params.FilterDescendantsInstances = exclusions
+		result = nil
+	end
+	if result and result.Instance and result.Instance:IsA("BasePart") and isBuildablePart(result.Instance) then
 		selectBuildPart(result.Instance)
 	else
 		clearBuildSelection()
@@ -28007,7 +32103,7 @@ local function createBuildGizmos()
 		local ok, handles = pcall(Instance.new, "Handles")
 		if ok and handles then
 			SXState.buildMoveResizeHandles = handles
-			handles.Name = "SECTOR_X_MOVE_RESIZE_GIZMO"; handles.Color3 = COLORS.accent; handles.Visible = false; handles.Parent = PlayerGui
+			handles.Name = "SECTOR_X_MOVE_RESIZE_GIZMO"; handles.Color3 = COLORS.accent; handles.Visible = false; handles.Parent = game:GetService("CoreGui")
 			handles.MouseButton1Down:Connect(function(face)
 				local part = SXState.selectedBuildPart
 				if not SXState.buildModeEnabled or not isBuildablePart(part) or SXState.buildEditMode == "ROTATE" then return end
@@ -28043,7 +32139,7 @@ local function createBuildGizmos()
 		local ok, handles = pcall(Instance.new, "ArcHandles")
 		if ok and handles then
 			SXState.buildRotateHandles = handles
-			handles.Name = "SECTOR_X_ROTATE_GIZMO"; handles.Color3 = COLORS.accent; handles.Visible = false; handles.Parent = PlayerGui
+			handles.Name = "SECTOR_X_ROTATE_GIZMO"; handles.Color3 = COLORS.accent; handles.Visible = false; handles.Parent = game:GetService("CoreGui")
 			handles.MouseButton1Down:Connect(function(axis)
 				local part = SXState.selectedBuildPart
 				if not SXState.buildModeEnabled or not isBuildablePart(part) or SXState.buildEditMode ~= "ROTATE" then return end
@@ -28087,6 +32183,7 @@ local function getPlayerControls()
 	return okC and ctrl or nil
 end
 
+-- ==================== [ALDY SECTOR X - BUILDER FREECAM] ====================
 local function startBuildFreecam()
 	local cameraNow = Workspace.CurrentCamera
 	if not cameraNow then return false end
@@ -28183,7 +32280,7 @@ SXState.builderToolbar = new("Frame", {
 	Name = "SECTOR_X_BUILDER_TOOLBAR", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromScale(0.5, 0.985),
 	Size = UDim2.fromScale(isSmall and 0.95 or 0.72, isSmall and 0.22 or 0.16),
 	BackgroundColor3 = COLORS.bg, BackgroundTransparency = 0.05, BorderSizePixel = 0, Visible = false, ZIndex = 505,
-}, ScreenGui)
+}, SurfaceRoot)
 bindTheme(SXState.builderToolbar, "BackgroundColor3", "bg")
 corner(SXState.builderToolbar, 12); addOuterStroke(SXState.builderToolbar, 1.4, 1.6)
 
@@ -28234,69 +32331,1152 @@ end
 SXState.updateBuilderButtonStates()
 
 SXState.toggleLocalBuilder = function()
-	if SXState.buildModeEnabled then
-		SXState.buildModeEnabled = false; SXState.buildHandleDragSnapshot = nil; SXState.buildHandleDragging = false
-		clearBuildSelection()
-		if SXState.builderToolbar then SXState.builderToolbar.Visible = false end
-		if SXState.buildMoveResizeHandles then SXState.buildMoveResizeHandles.Visible = false; SXState.buildMoveResizeHandles.Adornee = nil end
-		if SXState.buildRotateHandles then SXState.buildRotateHandles.Visible = false; SXState.buildRotateHandles.Adornee = nil end
-		SXState.stopBuildFreecam()
-		notify("BUILDER OFF.", "success")
-		if setWindowVisible then task.spawn(function() while alive and windowTransitioning do task.wait() end; if alive then setWindowVisible(true) end end) end
-	else
-		if SXState.flyActive then stopFlyInternal(true) end
-		SXState.buildModeEnabled = true
-		if SXState.builderToolbar then SXState.builderToolbar.Visible = true end
-		if reopenButton then reopenButton.Visible = false end
-		if not startBuildFreecam() then
-			SXState.buildModeEnabled = false
-			if SXState.builderToolbar then SXState.builderToolbar.Visible = false end
-			notify("FREECAM GAGAL.", "error"); return
-		end
-		if setWindowVisible then setWindowVisible(false) end
-		SXState.refreshBuildGizmo(); updateBuilderStatus()
-		notify("BUILDER ACTIVE (HOTKEY: T).", "success")
+	local existing = getStealthGui("AldyBuildingEditor")
+	if existing then
+		existing:Destroy()
+		if notify then notify("BUILDING EDITOR CLOSED.", "success") end
+		return
 	end
+
+	local GuiService = game:GetService("GuiService")
+	local Player = Players.LocalPlayer
+	local Mouse = Player:GetMouse()
+
+	local CONFIG = {
+		MAX_HISTORY = 80,
+		MIN_SIZE = 0.1,
+		MAX_SIZE = 2048,
+		MIN_MODEL_SCALE = 0.05,
+		MAX_MODEL_SCALE = 20,
+		DUPLICATE_OFFSET = 4,
+		DEFAULT_SIZE = UDim2.fromScale(0.214, 0.431),
+		DEFAULT_POS = UDim2.fromScale(0.5, 0.5),
+		MIN_WINDOW_PX = Vector2.new(210, 180),
+		MAX_WINDOW_PX = Vector2.new(960, 680),
+	}
+
+	local THEME = {
+		BG = Color3.fromRGB(10, 10, 12),
+		HEADER = Color3.fromRGB(16, 16, 20),
+		PANEL = Color3.fromRGB(24, 24, 29),
+		PANEL2 = Color3.fromRGB(32, 32, 39),
+		ACTIVE = Color3.fromRGB(46, 48, 60),
+		ACCENT = Color3.fromRGB(245, 248, 255),
+		TEXT = Color3.fromRGB(242, 244, 248),
+		MUTED = Color3.fromRGB(150, 155, 168),
+		GREEN = Color3.fromRGB(110, 235, 165),
+		RED = Color3.fromRGB(235, 95, 110),
+	}
+
+	local Selected = nil
+	local SelectedObjects = {}
+	local SecondarySelectionHighlights = {}
+	local SelectionDrag = nil
+	local CurrentMode = "Move"
+	local BuilderMode = false
+	local DragState = nil
+	local UndoStack = {}
+	local RedoStack = {}
+	local Closed = false
+	local Closing = false
+	local ShimmerEntries = {}
+	local Connections = {}
+
+	local function track(conn)
+		table.insert(Connections, conn)
+		return conn
+	end
+
+	local function create(className, properties, parent)
+		local object = sxCreateUiInstance(className, (properties and properties.Name), (properties and properties.DisplayOrder))
+		for property, value in pairs(properties or {}) do sxApplySurfaceRootProperty(object, property, value) end
+		if not sxIsSurfaceRoot(object) then object.Parent = parent end
+		return object
+	end
+
+	local function round(object, radius)
+		return create("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, object)
+	end
+
+	local function outline(object, color, thickness, transparency)
+		return create("UIStroke", {
+			Color = color or THEME.ACCENT,
+			Thickness = thickness or 1.2,
+			Transparency = transparency or 0.25,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		}, object)
+	end
+
+	local function addShimmer(target, speed, transPeak)
+		local grad = Instance.new("UIGradient")
+		grad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(95, 95, 105)),
+			ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(210, 235, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(95, 95, 105)),
+		})
+		grad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.25),
+			NumberSequenceKeypoint.new(0.5, transPeak or 0.02),
+			NumberSequenceKeypoint.new(1, 0.25),
+		})
+		grad.Rotation = 25
+		grad.Parent = target
+		table.insert(ShimmerEntries, { grad = grad, speed = speed or 1.6, phase = math.random() * 6.28 })
+		return grad
+	end
+
+	local function applyBindableHoverSize(btn, hoverScale, pressScale)
+		local hScale = hoverScale or 1.04
+		local pScale = pressScale or 0.95
+
+		local btnScale = btn:FindFirstChildOfClass("UIScale")
+		if not btnScale then
+			btnScale = Instance.new("UIScale")
+			btnScale.Scale = 1
+			btnScale.Parent = btn
+		end
+
+		local bindable = Instance.new("BindableEvent")
+		bindable.Name = "BindableHoverSize"
+		bindable.Parent = btn
+
+		local isHovering, isPressing, activeTween = false, false, nil
+		local function tweenScale(targetScale)
+			if activeTween then activeTween:Cancel() end
+			activeTween = TweenService:Create(
+				btnScale,
+				TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{ Scale = targetScale }
+			)
+			activeTween:Play()
+		end
+
+		bindable.Event:Connect(function(modeOrScale)
+			if typeof(modeOrScale) == "number" then tweenScale(modeOrScale)
+			elseif modeOrScale == "Enter" then isHovering = true; if not isPressing then tweenScale(hScale) end
+			elseif modeOrScale == "Leave" then isHovering = false; isPressing = false; tweenScale(1)
+			elseif modeOrScale == "Press" then isPressing = true; tweenScale(pScale)
+			elseif modeOrScale == "Release" then isPressing = false; tweenScale(isHovering and hScale or 1) end
+		end)
+
+		btn.MouseEnter:Connect(function() bindable:Fire("Enter") end)
+		btn.MouseLeave:Connect(function() bindable:Fire("Leave") end)
+		btn.MouseButton1Down:Connect(function() bindable:Fire("Press") end)
+		btn.MouseButton1Up:Connect(function() bindable:Fire("Release") end)
+		return bindable
+	end
+
+	local GUI = sxCreateSurfaceRoot()
+	GUI.Name = "AldyBuildingEditor"
+	stealthProtectGui(GUI, "AldyBuildingEditor")
+
+	local Main = create("Frame", {
+		Name = "Main",
+		Size = CONFIG.DEFAULT_SIZE,
+		Position = CONFIG.DEFAULT_POS,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = THEME.BG,
+		BorderSizePixel = 0,
+		ClipsDescendants = true
+	}, GUI)
+    if attachMenuBg then attachMenuBg(Main, "AldyBuildingEditor", true) end
+
+	round(Main, 14)
+	addShimmer(outline(Main, THEME.ACCENT, 1.6, 0.1), 1.6, 0.0)
+
+	local MainZoom = create("UIScale", { Name = "ZoomScale", Scale = 0.65 }, Main)
+	local SizeConstraint = create("UISizeConstraint", {
+		MinSize = CONFIG.MIN_WINDOW_PX,
+		MaxSize = CONFIG.MAX_WINDOW_PX
+	}, Main)
+
+	local function makeButton(parent, text, size, position, textColor)
+		local button = create("TextButton", {
+			Size = size or UDim2.new(1, 0, 0, 28),
+			Position = position or UDim2.new(),
+			BackgroundColor3 = THEME.PANEL2,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = textColor or THEME.TEXT,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false
+		}, parent)
+		round(button, 8)
+		applyBindableHoverSize(button, 1.03, 0.96)
+		return button
+	end
+
+	local Header = create("Frame", {
+		Name = "Header",
+		Size = UDim2.new(1, 0, 0, 34),
+		BackgroundColor3 = THEME.HEADER,
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 20
+	}, Main)
+	round(Header, 14)
+
+	create("Frame", {
+		Position = UDim2.new(0, 0, 1, -10),
+		Size = UDim2.new(1, 0, 0, 10),
+		BackgroundColor3 = THEME.HEADER,
+		BorderSizePixel = 0,
+		ZIndex = 20
+	}, Header)
+
+	local TitleLabel = create("TextLabel", {
+		Position = UDim2.fromOffset(10, 0),
+		Size = UDim2.new(1, -66, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "◆ BUILDING EDITOR",
+		TextColor3 = THEME.ACCENT,
+		TextSize = 11,
+		Font = Enum.Font.GothamBlack,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 21
+	}, Header)
+	addShimmer(TitleLabel, 1.9, 0.0)
+
+	local MinButton = makeButton(Header, "−", UDim2.fromOffset(19, 19), UDim2.new(1, -28, 0.5, 0), THEME.ACCENT)
+	MinButton.AnchorPoint = Vector2.new(1, 0.5); MinButton.TextSize = 12; MinButton.ZIndex = 22
+	addShimmer(outline(MinButton, THEME.ACCENT, 1, 0.25), 1.6, 0.0)
+
+	local CloseButton = makeButton(Header, "×", UDim2.fromOffset(19, 19), UDim2.new(1, -6, 0.5, 0), THEME.TEXT)
+	CloseButton.AnchorPoint = Vector2.new(1, 0.5); CloseButton.TextSize = 12; CloseButton.ZIndex = 22
+	addShimmer(outline(CloseButton, THEME.ACCENT, 1, 0.25), 1.6, 0.0)
+
+	local ResizeHandle = makeButton(Main, "◢", UDim2.fromOffset(20, 20), UDim2.new(1, -2, 1, -2), THEME.ACCENT)
+	ResizeHandle.AnchorPoint = Vector2.new(1, 1); ResizeHandle.TextSize = 11; ResizeHandle.ZIndex = 30
+
+	local Content = create("ScrollingFrame", {
+		Name = "Content",
+		Position = UDim2.fromOffset(0, 36),
+		Size = UDim2.new(1, 0, 1, -38),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = THEME.ACCENT,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y
+	}, Main)
+
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 22),
+		PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)
+	}, Content)
+	create("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, Content)
+
+	local TopRow = create("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = THEME.PANEL, BorderSizePixel = 0, LayoutOrder = 1 }, Content)
+	round(TopRow, 8)
+
+	local Status = create("TextLabel", {
+		Position = UDim2.fromOffset(8, 0), Size = UDim2.new(0.55, -8, 1, 0),
+		BackgroundTransparency = 1, Text = "● LOCAL SESSION", TextColor3 = THEME.MUTED,
+		TextSize = 9, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd
+	}, TopRow)
+
+	local BuilderToggle = makeButton(TopRow, "BUILDER OFF", UDim2.new(0.45, -6, 0, 22), UDim2.new(1, -4, 0.5, 0), THEME.MUTED)
+	BuilderToggle.AnchorPoint = Vector2.new(1, 0.5); BuilderToggle.TextSize = 9
+
+	local SelectedLabel = create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = THEME.PANEL, BorderSizePixel = 0,
+		Text = "  No object selected", TextColor3 = THEME.MUTED, TextSize = 10,
+		Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = 2
+	}, Content)
+	round(SelectedLabel, 8)
+
+	create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Text = "TRANSFORM MODE",
+		TextColor3 = THEME.MUTED, TextSize = 9, Font = Enum.Font.GothamBlack,
+		TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 3
+	}, Content)
+
+	local ModeRow = create("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = 4 }, Content)
+	create("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, ModeRow)
+	local MoveButton = makeButton(ModeRow, "MOVE", UDim2.new(0.333, -4, 1, 0))
+	local RotateButton = makeButton(ModeRow, "ROTATE", UDim2.new(0.333, -3, 1, 0))
+	local ScaleButton = makeButton(ModeRow, "SCALE", UDim2.new(0.334, -3, 1, 0))
+
+	create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Text = "OBJECT ACTIONS",
+		TextColor3 = THEME.MUTED, TextSize = 9, Font = Enum.Font.GothamBlack,
+		TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 5
+	}, Content)
+
+	local ActionRow = create("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = 6 }, Content)
+	create("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, ActionRow)
+	local DuplicateButton = makeButton(ActionRow, "DUPLICATE", UDim2.new(0.46, -4, 1, 0))
+	local UndoButton = makeButton(ActionRow, "UNDO", UDim2.new(0.27, -3, 1, 0))
+	local RedoButton = makeButton(ActionRow, "REDO", UDim2.new(0.27, -3, 1, 0))
+
+	create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1,
+		Text = "F6 BUILDER • RSHIFT HIDE\nCTRL+D DUPLICATE • CTRL+Z UNDO • CTRL+Y REDO",
+		TextColor3 = THEME.MUTED, TextSize = 8, Font = Enum.Font.Gotham,
+		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 7
+	}, Content)
+
+	create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = THEME.ACCENT, TextSize = 8, Font = Enum.Font.GothamBold,
+		TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 8
+	}, Content)
+
+	local function isCharacterObject(root)
+		local cur = root
+		while cur and cur ~= Workspace do
+			if cur:IsA("Model") and cur:FindFirstChildOfClass("Humanoid") then return true end
+			cur = cur.Parent
+		end
+		return false
+	end
+
+	local function isLocked(root)
+		local cur = root
+		while cur and cur ~= Workspace do
+			if cur:GetAttribute("BuildToolLocked") == true then return true end
+			cur = cur.Parent
+		end
+		return false
+	end
+
+	local function isValid(root)
+		if not root or not root:IsDescendantOf(Workspace) then return false end
+		if not root:IsA("BasePart") and not root:IsA("Model") then return false end
+		if isSectorProjectionPart(root) then return false end
+		if isCharacterObject(root) or isLocked(root) then return false end
+		return true
+	end
+
+	local function getRoot(target)
+		if not target or not target:IsA("BasePart") or isSectorProjectionPart(target) then return nil end
+		local nearestModel, cur = nil, target
+		while cur and cur ~= Workspace do
+			if cur:IsA("Model") then
+				if cur:FindFirstChildOfClass("Humanoid") then return nil end
+				if not nearestModel then nearestModel = cur end
+			end
+			cur = cur.Parent
+		end
+		return nearestModel or target
+	end
+
+	local function getPivot(root) return root:GetPivot() end
+	local function setPivot(root, pivot) root:PivotTo(pivot) end
+
+	local function getHandlePart(root)
+		if root:IsA("BasePart") then return root end
+		if root:IsA("Model") then
+			if root.PrimaryPart and root.PrimaryPart:IsDescendantOf(root) then return root.PrimaryPart end
+			return root:FindFirstChildWhichIsA("BasePart", true)
+		end
+		return nil
+	end
+
+	local function captureState(root)
+		if not isValid(root) then return nil end
+		local st = { pivot = getPivot(root), isModel = root:IsA("Model") }
+		if st.isModel then st.scale = root:GetScale() else st.size = root.Size end
+		return st
+	end
+
+	local function applyState(root, st)
+		if not root or not st or not root:IsDescendantOf(Workspace) then return false end
+		return pcall(function()
+			if st.isModel and root:IsA("Model") then root:ScaleTo(st.scale); root:PivotTo(st.pivot)
+			elseif root:IsA("BasePart") then root.Size = st.size; root:PivotTo(st.pivot) end
+		end)
+	end
+
+	local function pushAction(action)
+		table.insert(UndoStack, action)
+		if #UndoStack > CONFIG.MAX_HISTORY then table.remove(UndoStack, 1) end
+		table.clear(RedoStack)
+	end
+
+	local function updateHistoryButtons()
+		UndoButton.TextColor3 = #UndoStack > 0 and THEME.TEXT or THEME.MUTED
+		RedoButton.TextColor3 = #RedoStack > 0 and THEME.TEXT or THEME.MUTED
+	end
+
+	local Handles = Instance.new("Handles"); Handles.Name = "LocalEditorMoveHandles"; Handles.Style = Enum.HandlesStyle.Movement; Handles.Color3 = THEME.ACCENT; Handles.Parent = game:GetService("CoreGui")
+	local ArcHandles = Instance.new("ArcHandles"); ArcHandles.Name = "LocalEditorRotateHandles"; ArcHandles.Color3 = THEME.ACCENT; ArcHandles.Parent = game:GetService("CoreGui")
+	local ResizeHandles = Instance.new("Handles"); ResizeHandles.Name = "LocalEditorResizeHandles"; ResizeHandles.Style = Enum.HandlesStyle.Resize; ResizeHandles.Color3 = THEME.ACCENT; ResizeHandles.Parent = game:GetService("CoreGui")
+	local SelectionHighlight = Instance.new("Highlight"); SelectionHighlight.Name = "LocalEditorSelectionHighlight"; SelectionHighlight.FillColor = THEME.ACCENT; SelectionHighlight.FillTransparency = 0.85; SelectionHighlight.OutlineColor = THEME.ACCENT; SelectionHighlight.OutlineTransparency = 0; SelectionHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; SelectionHighlight.Enabled = false; SelectionHighlight.Parent = Workspace
+
+	-- A Windows-style marquee is drawn on the same full-viewport CoreGui SurfaceRoot.
+	-- It is non-interactive so it never steals the mouse from the world or the editor.
+	local SelectionMarquee = create("Frame", {
+		Name = "LocalEditorSelectionMarquee",
+		AnchorPoint = Vector2.zero,
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.fromOffset(0, 0),
+		BackgroundColor3 = Color3.fromRGB(70, 150, 235),
+		BackgroundTransparency = 0.88,
+		BorderSizePixel = 0,
+		Visible = false,
+		Active = false,
+		Selectable = false,
+		ZIndex = 5,
+	}, GUI)
+	local SelectionMarqueeStroke = outline(SelectionMarquee, Color3.fromRGB(120, 190, 255), 1.35, 0.12)
+	SelectionMarqueeStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+	local function hideSelectionMarquee()
+		if SelectionMarquee and SelectionMarquee.Parent then
+			SelectionMarquee.Visible = false
+			SelectionMarquee.Position = UDim2.fromOffset(0, 0)
+			SelectionMarquee.Size = UDim2.fromOffset(0, 0)
+		end
+	end
+
+	local function updateSelectionMarquee(startPosition, currentPosition)
+		if not SelectionMarquee or not SelectionMarquee.Parent then return end
+		local left = math.min(startPosition.X, currentPosition.X)
+		local top = math.min(startPosition.Y, currentPosition.Y)
+		local width = math.abs(currentPosition.X - startPosition.X)
+		local height = math.abs(currentPosition.Y - startPosition.Y)
+		local rootPosition = GUI.AbsolutePosition
+		SelectionMarquee.Position = UDim2.fromOffset(left - rootPosition.X, top - rootPosition.Y)
+		SelectionMarquee.Size = UDim2.fromOffset(width, height)
+		SelectionMarquee.Visible = width >= 2 or height >= 2
+	end
+
+	local refreshHandles
+	local cancelSelectionDrag
+	local finishDrag
+
+	local function getValidSelectedObjects()
+		local result, seen = {}, {}
+		for _, root in ipairs(SelectedObjects) do
+			if not seen[root] and isValid(root) then
+				seen[root] = true
+				result[#result + 1] = root
+			end
+		end
+		if #result == 0 and isValid(Selected) then result[1] = Selected end
+		return result
+	end
+
+	local function setSelectedObjects(objects, additive)
+		local result, seen = {}, {}
+		if additive then
+			for _, root in ipairs(getValidSelectedObjects()) do
+				if not seen[root] then seen[root] = true; result[#result + 1] = root end
+			end
+		end
+		for _, root in ipairs(objects or {}) do
+			if #result >= 128 then break end
+			if not seen[root] and isValid(root) then
+				seen[root] = true
+				result[#result + 1] = root
+			end
+		end
+		SelectedObjects = result
+		Selected = result[#result]
+		DragState = nil
+		refreshHandles()
+	end
+
+	refreshHandles = function()
+		Handles.Adornee = nil; ArcHandles.Adornee = nil; ResizeHandles.Adornee = nil
+		SelectionHighlight.Adornee = nil; SelectionHighlight.Enabled = false
+		for _, highlight in ipairs(SecondarySelectionHighlights) do
+			if highlight and highlight.Parent then pcall(function() highlight:Destroy() end) end
+		end
+		table.clear(SecondarySelectionHighlights)
+
+		local validSelection = getValidSelectedObjects()
+		SelectedObjects = validSelection
+		if not isValid(Selected) then Selected = validSelection[#validSelection] end
+		if not Selected then
+			SelectedLabel.Text = "  No object selected"; SelectedLabel.TextColor3 = THEME.MUTED
+			return
+		end
+		if #validSelection > 1 then
+			SelectedLabel.Text = "  " .. tostring(#validSelection) .. " objects selected • " .. Selected.Name .. " active"
+		else
+			SelectedLabel.Text = "  " .. Selected.Name .. " [" .. Selected.ClassName .. "]"
+		end
+		SelectedLabel.TextColor3 = THEME.TEXT
+		if not BuilderMode then return end
+
+		for _, root in ipairs(validSelection) do
+			if root ~= Selected then
+				local highlight = Instance.new("Highlight")
+				highlight.Name = "LocalEditorMultiSelectionHighlight"
+				highlight.FillColor = THEME.ACCENT
+				highlight.FillTransparency = 0.91
+				highlight.OutlineColor = THEME.ACCENT
+				highlight.OutlineTransparency = 0.12
+				highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				highlight.Adornee = root
+				highlight.Parent = Workspace
+				SecondarySelectionHighlights[#SecondarySelectionHighlights + 1] = highlight
+			end
+		end
+
+		local part = getHandlePart(Selected)
+		if not part then return end
+		if CurrentMode == "Move" then Handles.Adornee = part
+		elseif CurrentMode == "Rotate" then ArcHandles.Adornee = part
+		elseif CurrentMode == "Scale" then ResizeHandles.Adornee = part end
+		SelectionHighlight.Adornee = Selected; SelectionHighlight.Enabled = true
+	end
+
+	local function updateBuilderButton()
+		if BuilderMode then
+			BuilderToggle.Text = "BUILDER ON"; BuilderToggle.BackgroundColor3 = THEME.ACTIVE; BuilderToggle.TextColor3 = THEME.GREEN
+			Status.Text = "● BUILDER ACTIVE"; Status.TextColor3 = THEME.GREEN
+		else
+			BuilderToggle.Text = "BUILDER OFF"; BuilderToggle.BackgroundColor3 = THEME.PANEL2; BuilderToggle.TextColor3 = THEME.MUTED
+			Status.Text = "● LOCAL SESSION"; Status.TextColor3 = THEME.MUTED
+		end
+		refreshHandles()
+	end
+
+	local function setBuilderMode(enabled)
+		if BuilderMode == enabled then return end
+		if not enabled then
+			cancelSelectionDrag()
+			if DragState then finishDrag() end
+		end
+		BuilderMode = enabled; updateBuilderButton()
+	end
+
+	local function setMode(mode)
+		if DragState then finishDrag() end
+		CurrentMode = mode
+		MoveButton.BackgroundColor3 = mode == "Move" and THEME.ACTIVE or THEME.PANEL2; MoveButton.TextColor3 = mode == "Move" and THEME.ACCENT or THEME.MUTED
+		RotateButton.BackgroundColor3 = mode == "Rotate" and THEME.ACTIVE or THEME.PANEL2; RotateButton.TextColor3 = mode == "Rotate" and THEME.ACCENT or THEME.MUTED
+		ScaleButton.BackgroundColor3 = mode == "Scale" and THEME.ACTIVE or THEME.PANEL2; ScaleButton.TextColor3 = mode == "Scale" and THEME.ACCENT or THEME.MUTED
+		refreshHandles()
+	end
+
+	local function selectObject(root, additive)
+		if not BuilderMode or not isValid(root) or isSectorProjectionPart(root) then return end
+		if additive then
+			setSelectedObjects({root}, true)
+		else
+			setSelectedObjects({root}, false)
+		end
+	end
+
+	local function vectorForFace(face)
+		local n = {
+			[Enum.NormalId.Right] = Vector3.new(1, 0, 0), [Enum.NormalId.Left] = Vector3.new(-1, 0, 0),
+			[Enum.NormalId.Top] = Vector3.new(0, 1, 0), [Enum.NormalId.Bottom] = Vector3.new(0, -1, 0),
+			[Enum.NormalId.Back] = Vector3.new(0, 0, 1), [Enum.NormalId.Front] = Vector3.new(0, 0, -1)
+		}
+		return n[face]
+	end
+
+	local function vectorForAxis(axis)
+		if axis == Enum.Axis.X then return Vector3.new(1, 0, 0)
+		elseif axis == Enum.Axis.Y then return Vector3.new(0, 1, 0)
+		elseif axis == Enum.Axis.Z then return Vector3.new(0, 0, 1) end
+		return nil
+	end
+
+	local function directionInPivotSpace(pivot, handleFrame, direction)
+		return pivot:VectorToObjectSpace(handleFrame:VectorToWorldSpace(direction)).Unit
+	end
+
+	local function getSelectionBounds(root)
+		if not isValid(root) then return nil, nil end
+		local ok, boxCFrame, boxSize = pcall(function()
+			if root:IsA("BasePart") then return root.CFrame, root.Size end
+			return root:GetBoundingBox()
+		end)
+		if not ok then return nil, nil end
+		return boxCFrame, boxSize
+	end
+
+	local function beginDrag(mode, value)
+		if cancelSelectionDrag then cancelSelectionDrag() end
+		if not BuilderMode or not isValid(Selected) then return end
+		local handlePart = getHandlePart(Selected); if not handlePart then return end
+		local selectedRoots = getValidSelectedObjects()
+		if #selectedRoots == 0 then selectedRoots = {Selected} end
+		local items, boundsMin, boundsMax = {}, Vector3.new(math.huge, math.huge, math.huge), Vector3.new(-math.huge, -math.huge, -math.huge)
+		for _, root in ipairs(selectedRoots) do
+			local before = captureState(root)
+			local boxCFrame, boxSize = getSelectionBounds(root)
+			if before and boxCFrame and boxSize then
+				items[#items + 1] = {root = root, before = before, boxCFrame = boxCFrame, boxSize = boxSize}
+				local half = boxSize * 0.5
+				for sx = -1, 1, 2 do for sy = -1, 1, 2 do for sz = -1, 1, 2 do
+					local corner = boxCFrame:PointToWorldSpace(Vector3.new(half.X * sx, half.Y * sy, half.Z * sz))
+					boundsMin = Vector3.new(math.min(boundsMin.X, corner.X), math.min(boundsMin.Y, corner.Y), math.min(boundsMin.Z, corner.Z))
+					boundsMax = Vector3.new(math.max(boundsMax.X, corner.X), math.max(boundsMax.Y, corner.Y), math.max(boundsMax.Z, corner.Z))
+				end end end
+			end
+		end
+		if #items == 0 then return end
+		local primaryItem
+		for _, item in ipairs(items) do if item.root == Selected then primaryItem = item; break end end
+		primaryItem = primaryItem or items[#items]
+		local groupCenter = #items == 1 and primaryItem.before.pivot.Position or (boundsMin + boundsMax) * 0.5
+		DragState = {
+			root = primaryItem.root, mode = mode, value = value, before = primaryItem.before,
+			pivot = primaryItem.before.pivot, handleFrame = handlePart.CFrame,
+			items = items, groupCenter = groupCenter, moved = false,
+		}
+	end
+
+	local function updateMove(face, distance)
+		local drag = DragState
+		if not BuilderMode or not drag or drag.mode ~= "Move" then return end
+		if not isValid(drag.root) then DragState = nil; return end
+		local normal = vectorForFace(face); if not normal then return end
+		local localOffset = directionInPivotSpace(drag.pivot, drag.handleFrame, normal) * distance
+		local worldOffset = drag.pivot:VectorToWorldSpace(localOffset)
+		for _, item in ipairs(drag.items or {}) do
+			if isValid(item.root) then setPivot(item.root, item.before.pivot + worldOffset) end
+		end
+		drag.moved = math.abs(distance) > 0.0001
+	end
+
+	local function updateRotate(axis, angle)
+		local drag = DragState
+		if not BuilderMode or not drag or drag.mode ~= "Rotate" then return end
+		if not isValid(drag.root) then DragState = nil; return end
+		local localAxis = vectorForAxis(axis); if not localAxis then return end
+		local worldAxis = drag.handleFrame:VectorToWorldSpace(localAxis).Unit
+		local rotation = CFrame.fromAxisAngle(worldAxis, angle)
+		local groupTransform = CFrame.new(drag.groupCenter) * rotation * CFrame.new(-drag.groupCenter)
+		for _, item in ipairs(drag.items or {}) do
+			if isValid(item.root) then setPivot(item.root, groupTransform * item.before.pivot) end
+		end
+		drag.moved = math.abs(angle) > 0.0001
+	end
+
+	local function updateScale(face, distance)
+		local drag = DragState
+		if not BuilderMode or not drag or drag.mode ~= "Scale" then return end
+		if not isValid(drag.root) then DragState = nil; return end
+		local normal = vectorForFace(face); if not normal then return end
+		local localDir = directionInPivotSpace(drag.pivot, drag.handleFrame, normal)
+		local ax, ay, az = math.abs(localDir.X), math.abs(localDir.Y), math.abs(localDir.Z)
+		local idx = (ax >= ay and ax >= az) and 1 or ((ay >= ax and ay >= az) and 2 or 3)
+
+		if #(drag.items or {}) <= 1 then
+			if drag.root:IsA("BasePart") then
+				local oldC = {drag.root.Size.X, drag.root.Size.Y, drag.root.Size.Z}
+				local newC = {oldC[1], oldC[2], oldC[3]}
+				local original = drag.before.size
+				local source = {original.X, original.Y, original.Z}
+				newC[idx] = math.clamp(source[idx] + distance, CONFIG.MIN_SIZE, CONFIG.MAX_SIZE)
+				local delta = newC[idx] - source[idx]
+				drag.root.Size = Vector3.new(newC[1], newC[2], newC[3])
+				setPivot(drag.root, drag.pivot * CFrame.new(localDir * delta / 2))
+				drag.moved = math.abs(delta) > 0.0001
+			elseif drag.root:IsA("Model") then
+				local extent = drag.items[1].boxSize
+				local extC = {extent.X, extent.Y, extent.Z}
+				local origAxis = extC[idx]; if origAxis <= 0 then return end
+				local newAxis = math.clamp(origAxis + distance, CONFIG.MIN_SIZE, CONFIG.MAX_SIZE)
+				local currentScale = drag.before.scale
+				local newScale = math.clamp(currentScale * (newAxis / origAxis), CONFIG.MIN_MODEL_SCALE, CONFIG.MAX_MODEL_SCALE)
+				local actualDelta = origAxis * ((newScale / currentScale) - 1)
+				drag.root:ScaleTo(newScale)
+				setPivot(drag.root, drag.pivot * CFrame.new(localDir * actualDelta / 2))
+				drag.moved = math.abs(actualDelta) > 0.0001
+			end
+			return
+		end
+
+		-- Multi-selection scaling uses the active handle axis and the combined
+		-- screen-selected bounds. Each root keeps its own orientation and scales
+		-- along its nearest local axis while its pivot moves around the group center.
+		local worldAxis = drag.pivot:VectorToWorldSpace(localDir).Unit
+		local minProjection, maxProjection = math.huge, -math.huge
+		for _, item in ipairs(drag.items) do
+			if isValid(item.root) then
+				local cf, size = item.boxCFrame, item.boxSize
+				local half = (math.abs(cf.RightVector:Dot(worldAxis)) * size.X
+					+ math.abs(cf.UpVector:Dot(worldAxis)) * size.Y
+					+ math.abs(cf.LookVector:Dot(worldAxis)) * size.Z) * 0.5
+				local centerProjection = (cf.Position - drag.groupCenter):Dot(worldAxis)
+				minProjection = math.min(minProjection, centerProjection - half)
+				maxProjection = math.max(maxProjection, centerProjection + half)
+			end
+		end
+		local groupExtent = maxProjection - minProjection
+		if groupExtent <= 0.001 then return end
+		local factor = math.clamp((groupExtent + distance) / groupExtent, 0.05, 10)
+		for _, item in ipairs(drag.items) do
+			local root, before = item.root, item.before
+			if isValid(root) then
+				if root:IsA("BasePart") then
+					local localAxis = before.pivot:VectorToObjectSpace(worldAxis)
+					local values = {before.size.X, before.size.Y, before.size.Z}
+					local objectIndex = (math.abs(localAxis.X) >= math.abs(localAxis.Y) and math.abs(localAxis.X) >= math.abs(localAxis.Z)) and 1 or ((math.abs(localAxis.Y) >= math.abs(localAxis.Z)) and 2 or 3)
+					values[objectIndex] = math.clamp(values[objectIndex] * factor, CONFIG.MIN_SIZE, CONFIG.MAX_SIZE)
+					root.Size = Vector3.new(values[1], values[2], values[3])
+				elseif root:IsA("Model") then
+					root:ScaleTo(math.clamp(before.scale * factor, CONFIG.MIN_MODEL_SCALE, CONFIG.MAX_MODEL_SCALE))
+				end
+				local relative = before.pivot.Position - drag.groupCenter
+				local scaledPosition = drag.groupCenter + relative + worldAxis * (relative:Dot(worldAxis) * (factor - 1))
+				setPivot(root, CFrame.new(scaledPosition) * before.pivot.Rotation)
+			end
+		end
+		drag.moved = math.abs(factor - 1) > 0.0001
+	end
+
+	finishDrag = function()
+		local drag = DragState; DragState = nil
+		if not drag or not drag.moved then return end
+		local changed = {}
+		for _, item in ipairs(drag.items or {}) do
+			if isValid(item.root) then
+				local after = captureState(item.root)
+				local before = item.before
+				if after and (after.pivot ~= before.pivot or after.isModel and after.scale ~= before.scale or not after.isModel and after.size ~= before.size) then
+					changed[#changed + 1] = {root = item.root, before = before, after = after}
+				end
+			end
+		end
+		if #changed == 1 then
+			local item = changed[1]
+			pushAction({ kind = "Transform", root = item.root, before = item.before, after = item.after })
+		elseif #changed > 1 then
+			pushAction({ kind = "TransformGroup", items = changed })
+		end
+		updateHistoryButtons()
+	end
+
+	Handles.MouseButton1Down:Connect(function(face) beginDrag("Move", face) end)
+	Handles.MouseDrag:Connect(updateMove)
+	Handles.MouseButton1Up:Connect(finishDrag)
+	ArcHandles.MouseButton1Down:Connect(function(axis) beginDrag("Rotate", axis) end)
+	ArcHandles.MouseDrag:Connect(updateRotate)
+	ArcHandles.MouseButton1Up:Connect(finishDrag)
+	ResizeHandles.MouseButton1Down:Connect(function(face) beginDrag("Scale", face) end)
+	ResizeHandles.MouseDrag:Connect(updateScale)
+	ResizeHandles.MouseButton1Up:Connect(finishDrag)
+
+	local function undo()
+		if DragState then finishDrag() end
+		local action = table.remove(UndoStack); if not action then return end
+		if action.kind == "Transform" and action.root and action.root:IsDescendantOf(Workspace) then applyState(action.root, action.before)
+		elseif action.kind == "TransformGroup" then
+			for _, item in ipairs(action.items or {}) do if item.root and item.root:IsDescendantOf(Workspace) then applyState(item.root, item.before) end end
+		elseif action.kind == "Duplicate" then
+			if action.copy then action.copy.Parent = nil end
+			if Selected == action.copy then Selected = nil; refreshHandles() end
+		end
+		table.insert(RedoStack, action); updateHistoryButtons()
+	end
+
+	local function redo()
+		if DragState then finishDrag() end
+		local action = table.remove(RedoStack); if not action then return end
+		if action.kind == "Transform" and action.root and action.root:IsDescendantOf(Workspace) then applyState(action.root, action.after)
+		elseif action.kind == "TransformGroup" then
+			for _, item in ipairs(action.items or {}) do if item.root and item.root:IsDescendantOf(Workspace) then applyState(item.root, item.after) end end
+		elseif action.kind == "Duplicate" and action.copy and action.parent and action.parent:IsDescendantOf(game) then
+			action.copy.Parent = action.parent; selectObject(action.copy)
+		end
+		table.insert(UndoStack, action); updateHistoryButtons()
+	end
+
+	local function duplicateSelected()
+		if not BuilderMode or not isValid(Selected) then return end
+		local source, parent, copy = Selected, Selected.Parent, nil
+		local ok = pcall(function() copy = source:Clone() end)
+		if not ok or not copy then Status.Text = "● DUPLICATE FAILED"; Status.TextColor3 = THEME.RED; return end
+		for _, obj in ipairs(copy:GetDescendants()) do
+			if obj:IsA("Script") or obj:IsA("LocalScript") or obj:IsA("ModuleScript") then obj:Destroy() end
+		end
+		copy.Name = source.Name .. "_Copy"
+		local posOk = pcall(function() copy:PivotTo(getPivot(source) * CFrame.new(CONFIG.DUPLICATE_OFFSET, 0, 0)) end)
+		if not posOk then copy:Destroy(); return end
+		copy.Parent = parent
+		pushAction({ kind = "Duplicate", copy = copy, parent = parent })
+		selectObject(copy); Status.Text = "● DUPLICATED"; Status.TextColor3 = THEME.GREEN; updateHistoryButtons()
+	end
+
+	local function getBuilderTargetAtScreenPosition(screenPosition)
+		local camera = Workspace.CurrentCamera
+		if not camera or not screenPosition then return nil end
+		local sx, sy = tonumber(screenPosition.X), tonumber(screenPosition.Y)
+		if not sx or not sy then return nil end
+
+		-- Try the exact pointer ray first, then a tight 3-6 px fan. This makes
+		-- small/nearby parts easier to pick without turning selection into a wide
+		-- inaccurate magnet. Each ray keeps normal occlusion rules.
+		local samples = {
+			Vector2.zero,
+			Vector2.new(-3, 0), Vector2.new(3, 0), Vector2.new(0, -3), Vector2.new(0, 3),
+			Vector2.new(-4, -4), Vector2.new(4, -4), Vector2.new(-4, 4), Vector2.new(4, 4),
+			Vector2.new(-7, 0), Vector2.new(7, 0), Vector2.new(0, -7), Vector2.new(0, 7),
+		}
+		for _, sample in ipairs(samples) do
+			local okRay, unitRay = pcall(function() return camera:ScreenPointToRay(sx + sample.X, sy + sample.Y) end)
+			if okRay and unitRay then
+				local params = RaycastParams.new()
+				params.FilterType = Enum.RaycastFilterType.Exclude
+				params.IgnoreWater = true
+				params.RespectCanCollide = false
+				local exclusions = {}
+				if Player.Character then table.insert(exclusions, Player.Character) end
+				params.FilterDescendantsInstances = exclusions
+				for _ = 1, 32 do
+					local result = Workspace:Raycast(unitRay.Origin, unitRay.Direction * 2048, params)
+					if not result or not result.Instance then break end
+					local hit = result.Instance
+					local root = getRoot(hit)
+					if isSectorProjectionPart(hit) then
+						table.insert(exclusions, hit)
+						params.FilterDescendantsInstances = exclusions
+					elseif root and isValid(root) then
+						return hit
+					else
+						break
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local function isPointerOverBlockingGui(screenPosition)
+		if not screenPosition then return false end
+		local x, y = tonumber(screenPosition.X), tonumber(screenPosition.Y)
+		if not x or not y then return false end
+		local containers = { CoreGuiContainer, Player:FindFirstChildOfClass("PlayerGui") }
+		for _, container in ipairs(containers) do
+			if container then
+				local ok, objects = pcall(function() return container:GetGuiObjectsAtPosition(x, y) end)
+				if ok and type(objects) == "table" then
+					for _, object in ipairs(objects) do
+						if object and object:IsA("GuiObject") and object.Visible then
+							if object:IsDescendantOf(GUI) then return true end
+							if object.Active or object:IsA("TextButton") or object:IsA("ImageButton") or object:IsA("TextBox") then
+								return true
+							end
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	local function isPointerOverEditor(screenPosition)
+		if not screenPosition then return false end
+		local p, pos, sz = Vector2.new(screenPosition.X, screenPosition.Y), Main.AbsolutePosition, Main.AbsoluteSize
+		return Main.Visible and p.X >= pos.X and p.X <= pos.X + sz.X and p.Y >= pos.Y and p.Y <= pos.Y + sz.Y
+	end
+
+	local function getSelectionRootsInScreenRect(startPosition, endPosition)
+		local camera = Workspace.CurrentCamera
+		if not camera then return {} end
+		local left = math.min(startPosition.X, endPosition.X)
+		local right = math.max(startPosition.X, endPosition.X)
+		local top = math.min(startPosition.Y, endPosition.Y)
+		local bottom = math.max(startPosition.Y, endPosition.Y)
+		local leftToRight = endPosition.X >= startPosition.X
+		local projectedBounds = {}
+		local inspectedParts = 0
+
+		-- Project each buildable part's eight world-space corners. Parts that share
+		-- a Model are merged into one screen-space bound so a Model is selected once.
+		for _, instance in ipairs(Workspace:GetDescendants()) do
+			if instance:IsA("BasePart") and isBuildablePart(instance) then
+				inspectedParts += 1
+				if inspectedParts > 20000 then break end
+				local root = getRoot(instance)
+				if root and isValid(root) then
+					local bounds = projectedBounds[root]
+					if not bounds then
+						bounds = {minX = math.huge, minY = math.huge, maxX = -math.huge, maxY = -math.huge, points = 0}
+						projectedBounds[root] = bounds
+					end
+					local half = instance.Size * 0.5
+					for sx = -1, 1, 2 do for sy = -1, 1, 2 do for sz = -1, 1, 2 do
+						local worldPoint = instance.CFrame:PointToWorldSpace(Vector3.new(half.X * sx, half.Y * sy, half.Z * sz))
+						local screenPoint = camera:WorldToScreenPoint(worldPoint)
+						if screenPoint.Z > 0 then
+							bounds.minX = math.min(bounds.minX, screenPoint.X)
+							bounds.minY = math.min(bounds.minY, screenPoint.Y)
+							bounds.maxX = math.max(bounds.maxX, screenPoint.X)
+							bounds.maxY = math.max(bounds.maxY, screenPoint.Y)
+							bounds.points += 1
+						end
+					end end end
+				end
+			end
+		end
+
+		local selected = {}
+		local cameraPosition = camera.CFrame.Position
+		for root, bounds in pairs(projectedBounds) do
+			if bounds.points > 0 then
+				local matches
+				if leftToRight then
+					-- Left-to-right = fully enclosed selection (Windows-style).
+					matches = bounds.minX >= left and bounds.maxX <= right and bounds.minY >= top and bounds.maxY <= bottom
+				else
+					-- Right-to-left = crossing selection; any overlap is sufficient.
+					matches = bounds.maxX >= left and bounds.minX <= right and bounds.maxY >= top and bounds.minY <= bottom
+				end
+				if matches and isValid(root) then selected[#selected + 1] = root end
+			end
+		end
+		table.sort(selected, function(a, b)
+			local function distance(root)
+				local ok, pivot = pcall(getPivot, root)
+				return ok and (pivot.Position - cameraPosition).Magnitude or math.huge
+			end
+			return distance(a) > distance(b)
+		end)
+		while #selected > 128 do table.remove(selected) end
+		return selected
+	end
+
+	local function zoomInMenu()
+		Main.Visible = true; MainZoom.Scale = 0.65
+		TweenService:Create(MainZoom, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+	end
+
+	local function closeMenuWithZoomOut()
+		if Closed or Closing then return end
+		Closing = true; Closed = true; BuilderMode = false; DragState = nil; Selected = nil
+		cancelSelectionDrag()
+		local tw = TweenService:Create(MainZoom, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.65 })
+		tw:Play()
+		tw.Completed:Connect(function() if GUI and GUI.Parent then GUI:Destroy() end end)
+	end
+
+	local minimized, normalSize = false, CONFIG.DEFAULT_SIZE
+	MinButton.MouseButton1Click:Connect(function()
+		if Closing then return end
+		minimized = not minimized
+		if minimized then
+			normalSize = Main.Size; Content.Visible = false; ResizeHandle.Visible = false
+			SizeConstraint.MinSize = Vector2.new(180, 34); SizeConstraint.MaxSize = Vector2.new(CONFIG.MAX_WINDOW_PX.X, 34)
+			TweenService:Create(Main, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = UDim2.new(normalSize.X.Scale, normalSize.X.Offset, 0, 34) }):Play()
+			MinButton.Text = "+"
+		else
+			SizeConstraint.MinSize = CONFIG.MIN_WINDOW_PX; SizeConstraint.MaxSize = CONFIG.MAX_WINDOW_PX
+			TweenService:Create(Main, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = normalSize }):Play()
+			task.delay(0.06, function() if not minimized and GUI.Parent then Content.Visible = true; ResizeHandle.Visible = true end end)
+			MinButton.Text = "−"
+		end
+	end)
+	CloseButton.MouseButton1Click:Connect(closeMenuWithZoomOut)
+
+	local dragging, resizing = false, false
+	local dragStart, startPos, resizeStart, startAbsSize = Vector2.zero, UDim2.new(), Vector2.zero, Vector2.zero
+
+	Header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; dragStart = Vector2.new(input.Position.X, input.Position.Y); startPos = Main.Position
+		end
+	end)
+	ResizeHandle.InputBegan:Connect(function(input)
+		if minimized then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			resizing = true; resizeStart = Vector2.new(input.Position.X, input.Position.Y); startAbsSize = Main.AbsoluteSize
+		end
+	end)
+
+	local function getBuilderPointer(input)
+		if input and input.UserInputType == Enum.UserInputType.Touch and input.Position then
+			return Vector2.new(input.Position.X, input.Position.Y)
+		end
+		return sxGetSurfacePointerPosition(input)
+	end
+
+	cancelSelectionDrag = function()
+		SelectionDrag = nil
+		hideSelectionMarquee()
+	end
+
+	local function finishSelectionDrag(pointer)
+		local gesture = SelectionDrag
+		if not gesture then hideSelectionMarquee(); return end
+		SelectionDrag = nil
+		hideSelectionMarquee()
+		if Closed or not BuilderMode or DragState then return end
+		local finishPosition = pointer or gesture.current or gesture.start
+		local delta = finishPosition - gesture.start
+		if gesture.moved and delta.Magnitude >= 6 then
+			local roots = getSelectionRootsInScreenRect(gesture.start, finishPosition)
+			setSelectedObjects(roots, gesture.additive)
+		else
+			local hit = getBuilderTargetAtScreenPosition(finishPosition)
+			if not hit and Mouse then
+				local legacyTarget = Mouse.Target
+				if legacyTarget and not isSectorProjectionPart(legacyTarget) then hit = legacyTarget end
+			end
+			local root = getRoot(hit)
+			if root then selectObject(root, gesture.additive)
+			elseif not gesture.additive then setSelectedObjects({}, false) end
+		end
+	end
+
+	track(UserInputService.InputChanged:Connect(function(input)
+		if Closed then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		local pointer = getBuilderPointer(input)
+		if SelectionDrag then
+			if DragState then
+				cancelSelectionDrag()
+			else
+				SelectionDrag.current = pointer
+				local delta = pointer - SelectionDrag.start
+				if delta.Magnitude >= 6 then
+					SelectionDrag.moved = true
+					updateSelectionMarquee(SelectionDrag.start, pointer)
+				end
+			end
+		end
+		local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+		local cur = pointer
+		if dragging then
+			local d = cur - dragStart
+			Main.Position = UDim2.new(math.clamp(startPos.X.Scale + d.X / math.max(vp.X, 1), 0.1, 0.9), startPos.X.Offset, math.clamp(startPos.Y.Scale + d.Y / math.max(vp.Y, 1), 0.08, 0.92), startPos.Y.Offset)
+		elseif resizing and not minimized then
+			local d = (cur - resizeStart) * 2
+			local w = math.clamp(startAbsSize.X + d.X, CONFIG.MIN_WINDOW_PX.X, math.min(CONFIG.MAX_WINDOW_PX.X, vp.X * 0.96))
+			local h = math.clamp(startAbsSize.Y + d.Y, CONFIG.MIN_WINDOW_PX.Y, math.min(CONFIG.MAX_WINDOW_PX.Y, vp.Y * 0.94))
+			Main.Size = UDim2.fromScale(w / math.max(vp.X, 1), h / math.max(vp.Y, 1)); normalSize = Main.Size
+		end
+	end))
+	track(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if SelectionDrag then finishSelectionDrag(getBuilderPointer(input)) end
+			dragging = false; resizing = false
+		end
+	end))
+
+	track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if Closed then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			-- A world press starts as a click candidate. It becomes a visible marquee
+			-- only after the pointer moves beyond the drag threshold. GUI/editor presses
+			-- and active transform gizmos are left to their original handlers.
+			if not BuilderMode or DragState or isPointerOverEditor(getBuilderPointer(input)) or isPointerOverBlockingGui(getBuilderPointer(input)) then return end
+			if UserInputService:GetFocusedTextBox() then return end
+			local pointer = getBuilderPointer(input)
+			local additive = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+				 or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+				 or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+				 or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+			SelectionDrag = {start = pointer, current = pointer, moved = false, additive = additive}
+			return
+		end
+		if UserInputService:GetFocusedTextBox() then return end
+		if input.KeyCode == Enum.KeyCode.F6 then setBuilderMode(not BuilderMode); return end
+		local ctrl = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+		if input.KeyCode == Enum.KeyCode.RightShift and not ctrl then
+			if Main.Visible then
+				local tw = TweenService:Create(MainZoom, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.65 })
+				tw:Play(); tw.Completed:Connect(function() if not Closed then Main.Visible = false end end)
+			else zoomInMenu() end
+			return
+		end
+		if not BuilderMode or not ctrl then return end
+		if input.KeyCode == Enum.KeyCode.Z then
+			if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then redo() else undo() end
+		elseif input.KeyCode == Enum.KeyCode.Y then redo()
+		elseif input.KeyCode == Enum.KeyCode.D then duplicateSelected() end
+	end))
+
+	MoveButton.MouseButton1Click:Connect(function() setMode("Move") end)
+	RotateButton.MouseButton1Click:Connect(function() setMode("Rotate") end)
+	ScaleButton.MouseButton1Click:Connect(function() setMode("Scale") end)
+	BuilderToggle.MouseButton1Click:Connect(function() setBuilderMode(not BuilderMode) end)
+	DuplicateButton.MouseButton1Click:Connect(duplicateSelected)
+	UndoButton.MouseButton1Click:Connect(undo)
+	RedoButton.MouseButton1Click:Connect(redo)
+
+	track(RunService.RenderStepped:Connect(function(dt)
+		local cdt = math.min(math.max(dt, 0), 0.05)
+		for i = #ShimmerEntries, 1, -1 do
+			local e = ShimmerEntries[i]
+			if e.grad and e.grad.Parent then e.phase = (e.phase + cdt * e.speed) % (math.pi * 2); e.grad.Offset = Vector2.new(math.sin(e.phase) * 0.45, 0)
+			else table.remove(ShimmerEntries, i) end
+		end
+	end))
+
+	GUI.Destroying:Connect(function()
+		Closed = true; BuilderMode = false; DragState = nil; Selected = nil; SelectionDrag = nil
+		for _, highlight in ipairs(SecondarySelectionHighlights) do if highlight and highlight.Parent then pcall(function() highlight:Destroy() end) end end
+		table.clear(SecondarySelectionHighlights)
+		for _, obj in ipairs({Handles, ArcHandles, ResizeHandles, SelectionHighlight, SelectionMarquee}) do
+			if obj and obj.Parent then pcall(function() obj:Destroy() end) end
+		end
+		for _, conn in ipairs(Connections) do
+			if conn and conn.Connected then pcall(function() conn:Disconnect() end) end
+		end
+		table.clear(Connections); table.clear(ShimmerEntries)
+	end)
+
+	if applyShinyStyleToMenu then applyShinyStyleToMenu(GUI, "AldyBuildingEditor") end
+	setMode("Move")
+	updateBuilderButton()
+	updateHistoryButtons()
+	zoomInMenu()
+	if notify then notify("BUILDING EDITOR ACTIVE (F6 BUILDER).", "success") end
 end
 
 -- ============================================================
 -- WINDOW CONTROLS (ZOOM IN / ZOOM OUT) & NAVIGATION
 -- ============================================================
+-- ==================== [ALDY SECTOR X - SECTOR X MAIN WINDOW / SIZE / MINIMIZE / NAVIGATION] ====================
 local function setWindowSize(multiplier)
 	local w = math.clamp(baseSize.X.Scale * multiplier, 0.17, 0.72)
 	local h = math.clamp(baseSize.Y.Scale * multiplier, 0.28, 0.84)
 	savedSize = UDim2.fromScale(w, h)
 	if not minimized and not windowHidden then
-		if animationEnabled then playTween(mainWindow, 0.18, {Size = savedSize})
-		else mainWindow.Size = savedSize end
+		if SXState.card3DTilt then
+			SXState.card3DTilt.setSize(savedSize, animationEnabled)
+		else
+			if animationEnabled then playTween(mainWindow, 0.18, {Size = savedSize})
+			else mainWindow.Size = savedSize end
+		end
 	end
 end
 
 setWindowVisible = function(visible)
 	if not alive or minimized or windowTransitioning then return end
 	windowHidden = not visible; windowTransitioning = true
+	if setPlayerStatusMenuVisibility then
+		pcall(setPlayerStatusMenuVisibility, visible == true)
+	end
 	if visible then
 		reopenButton.Visible = false
 		mainWindow.Visible = true
-		mainWindow.Position = savedPosition
-		mainWindow.Size = savedSize
-		setMusicBarVisible(true)
+		if SXState.card3DTilt then
+			SXState.card3DTilt.setPosition(savedPosition)
+			SXState.card3DTilt.setSize(savedSize, false)
+		else
+			mainWindow.Position = savedPosition
+			mainWindow.Size = savedSize
+		end
+		SXState.setMusicBarVisible(true)
 		if animationEnabled then
 			mainZoom.Scale = 0.65
-			mainWindow.GroupTransparency = 1
 			local tw = playTween(mainZoom, 0.22, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-			playTween(mainWindow, 0.20, {GroupTransparency = 0}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 			if tw then tw.Completed:Connect(function() windowTransitioning = false end) else windowTransitioning = false end
 		else
 			mainZoom.Scale = 1
-			mainWindow.GroupTransparency = 0
 			windowTransitioning = false
 		end
 	else
-		setMusicBarVisible(false)
+		SXState.setMusicBarVisible(false)
 		if animationEnabled then
 			local tw = playTween(mainZoom, 0.16, {Scale = 0.65}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			playTween(mainWindow, 0.16, {GroupTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 			if tw then
 				tw.Completed:Connect(function()
 					if alive and windowHidden then mainWindow.Visible = false end
@@ -28318,14 +33498,16 @@ local function setMinimized(value)
 	if busy or not alive or value == minimized then return end
 	busy = true; windowTransitioning = true
 	if value then
-		savedPosition = mainWindow.Position; savedSize = mainWindow.Size; minimized = true; reopenButton.Visible = false
-		setMusicBarVisible(false)
+		savedPosition = (SXState.card3DTilt and SXState.card3DTilt.basePosition) or savedPosition
+		savedSize = (SXState.card3DTilt and SXState.card3DTilt.baseSize) or savedSize
+		minimized = true; reopenButton.Visible = false
+		if setPlayerStatusMenuVisibility then pcall(setPlayerStatusMenuVisibility, false) end
+		SXState.setMusicBarVisible(false)
 		floatingButton.Position = UDim2.fromScale(math.clamp(savedPosition.X.Scale, 0.05, 0.95), math.clamp(savedPosition.Y.Scale, 0.06, 0.94))
 		if animationEnabled then
 			local tw = playTween(mainZoom, 0.16, {Scale = 0.65}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			playTween(mainWindow, 0.16, {GroupTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 			if tw then tw.Completed:Wait() end
-			mainWindow.Visible = false; mainWindow.GroupTransparency = 0; mainZoom.Scale = 1
+			mainWindow.Visible = false; mainZoom.Scale = 1
 			floatingButton.Visible = true
 			local fScale = floatingButton:FindFirstChildOfClass("UIScale")
 			if fScale then fScale.Scale = 0.5; playTween(fScale, 0.20, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out) end
@@ -28335,15 +33517,24 @@ local function setMinimized(value)
 		end
 	else
 		minimized = false; floatingButton.Visible = false; mainWindow.Visible = true
-		mainWindow.Size = savedSize; mainWindow.Position = savedPosition
-		setMusicBarVisible(true)
+		if setPlayerStatusMenuVisibility then pcall(setPlayerStatusMenuVisibility, true) end
+		if SXState.card3DTilt then
+			SXState.card3DTilt.current = Vector2.zero
+			SXState.card3DTilt.velocity = Vector2.zero
+			SXState.card3DTilt.target = Vector2.zero
+			SXState.card3DTilt.hover = 0
+			SXState.card3DTilt.setPosition(savedPosition)
+			SXState.card3DTilt.setSize(savedSize, false)
+		else
+			mainWindow.Size = savedSize; mainWindow.Position = savedPosition
+		end
+		SXState.setMusicBarVisible(true)
 		if animationEnabled then
-			mainZoom.Scale = 0.65; mainWindow.GroupTransparency = 1
+			mainZoom.Scale = 0.65
 			local tw = playTween(mainZoom, 0.22, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-			playTween(mainWindow, 0.20, {GroupTransparency = 0}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 			if tw then tw.Completed:Wait() end
 		else
-			mainZoom.Scale = 1; mainWindow.GroupTransparency = 0
+			mainZoom.Scale = 1
 		end
 	end
 	busy = false; windowTransitioning = false
@@ -28355,8 +33546,14 @@ local function toggleMenu()
 	else setWindowVisible(false) end
 end
 
-bindClick(minimizeButton, function() task.spawn(function() setMinimized(true) end) end)
-bindClick(closeButton, function() setWindowVisible(false) end)
+bindClick(minimizeButton, function()
+	if not busy and alive and not minimized then
+		task.spawn(function() setMinimized(true) end)
+	end
+end)
+bindClick(closeButton, function()
+	if not busy and alive then setWindowVisible(false) end
+end)
 bindClick(floatingButton, function() if not bubbleMoved and minimized then task.spawn(function() setMinimized(false) end) end end)
 bindClick(reopenButton, function() setWindowVisible(true) end)
 
@@ -28379,16 +33576,22 @@ end
 for index, item in ipairs(NAV) do
 	local button = new("TextButton", {
 		Name = "Nav_" .. item.name,
-		Size = UDim2.new(1, 0, 0, 28),
+		Size = UDim2.new(1, -12, 0, 28),
 		BackgroundColor3 = COLORS.panel,
+		BackgroundTransparency = 0.04,
 		Text = item.label,
 		TextColor3 = palette.text,
+		TextTransparency = 0,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		Visible = true,
+		Active = true,
 		TextSize = 10,
 		Font = Enum.Font.GothamBold,
 		AutoButtonColor = false,
 		BorderSizePixel = 0,
 		LayoutOrder = index,
-		ZIndex = 7,
+		ZIndex = 12,
 	}, sidebar)
 	corner(button, 8)
 	bindClick(button, function() currentTab = item.name; updateNavSelection(); renderPage(item.name) end)
@@ -28404,6 +33607,7 @@ local function makeCard(entry, order)
 		BorderSizePixel = 0,
 		LayoutOrder = order,
 		Active = true,
+		ClipsDescendants = true,
 		ZIndex = 7,
 	}, contentScroll)
 	corner(card, 9)
@@ -28438,6 +33642,8 @@ end
 -- ============================================================
 -- HEAD SPIN LASER + HEAD SPIN + BODY SPIN ([ALDY-OBSIDIAN-SHIMMER])
 -- ============================================================
+-- Isolasi Spin/Laser dalam closure tersendiri agar register scope utama tetap longgar.
+;(function()
 local spinLaserState = {
 	overlay = nil,
 	panel = nil,
@@ -28514,6 +33720,7 @@ local function findNeckMotor(character, head, torso)
 	return nil
 end
 
+-- ==================== [ALDY SECTOR X - SPIN & LASER / CHARACTER JOINT CONTROL] ====================
 local function setAnimateScriptDisabled(character, disabled)
 	if not character then return end
 	local animScript = character:FindFirstChild("Animate")
@@ -28635,6 +33842,7 @@ local function cacheCharacterJoints(character)
 	setAnimateScriptDisabled(character, spinLaserState.headSpinEnabled == true)
 end
 
+-- ==================== [ALDY SECTOR X - SPIN & LASER / LASER VISUALS] ====================
 local function buildLaserVisuals(character)
 	destroyLaserVisuals()
 	if not spinLaserState.laserEnabled or not character then return end
@@ -28763,6 +33971,7 @@ local function syncSpinLaserModes()
 	if renderPage and currentTab == "EXE" then task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end) end
 end
 
+-- ==================== [ALDY SECTOR X - SPIN & LASER / SLIDER CONTROLS] ====================
 local function createSpinSliderRow(parent, labelText, initialValue, minVal, maxVal, order, onChanged)
 	local card = new("Frame", {Name = "SliderRow_" .. tostring(order), Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = COLORS.card, BackgroundTransparency = COLORS.cardTrans, BorderSizePixel = 0, LayoutOrder = order, Active = true, ZIndex = 603}, parent)
 	bindTheme(card, "BackgroundColor3", "card"); bindTheme(card, "BackgroundTransparency", "cardTrans"); corner(card, 8)
@@ -28788,140 +33997,627 @@ local function createSpinSliderRow(parent, labelText, initialValue, minVal, maxV
 	UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end end)
 end
 
-local function createSpinToggleCard(parent, titleStr, order, getActive, onToggle)
-	local card = new("Frame", {Name = "ToggleCard_" .. tostring(order), Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = COLORS.card, BackgroundTransparency = COLORS.cardTrans, BorderSizePixel = 0, LayoutOrder = order, ZIndex = 603}, parent)
-	bindTheme(card, "BackgroundColor3", "card"); bindTheme(card, "BackgroundTransparency", "cardTrans"); corner(card, 8)
-	local tLbl = textLabel(card, titleStr, UDim2.new(0, 8, 0, 0), UDim2.new(1, -64, 1, 0), 10, "text", Enum.Font.GothamBold); tLbl.ZIndex = 604; tLbl.TextWrapped = false; tLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	local btn = new("TextButton", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(48, 22), BackgroundColor3 = COLORS.buttonBase, Text = "OFF", TextColor3 = COLORS.text, TextSize = 9, Font = Enum.Font.GothamBold, AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 605}, card)
-	corner(btn, 6)
-	local function refresh()
-		local active = getActive()
-		btn.Text = active and "ON" or "OFF"
-		btn.TextColor3 = active and COLORS.green or COLORS.text
-	end
-	bindClick(btn, function() onToggle(); refresh() end)
-	refresh()
-	return refresh
-end
-
-local function openSpinLaserMenu()
-	if not spinLaserState.overlay then
-		local overlay = new("Frame", {Name = "SectorX_SpinLaserOverlay", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.45, BorderSizePixel = 0, Visible = false, ZIndex = 600, Active = true}, ScreenGui)
-		spinLaserState.overlay = overlay
-
-		local panel = new("Frame", {Name = "SpinLaserPanel", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.214, 0.431), BackgroundColor3 = COLORS.bg, BackgroundTransparency = COLORS.bgTrans, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 601, Active = true}, overlay)
-		new("UISizeConstraint", {MinSize = Vector2.new(190, 160), MaxSize = Vector2.new(540, 480)}, panel)
-		spinLaserState.panel = panel
-		spinLaserState.panelZoom = new("UIScale", {Scale = 0.65}, panel)
-		bindTheme(panel, "BackgroundColor3", "bg"); corner(panel, 14); addOuterStroke(panel, 1.5, 1.6); addGlossLayer(panel, 602)
-
-		local top = new("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = COLORS.header, BorderSizePixel = 0, ZIndex = 603}, panel)
-		bindTheme(top, "BackgroundColor3", "header")
-		local hTitle = textLabel(top, "LASER & SPIN", UDim2.new(0, 10, 0, 0), UDim2.new(1, -38, 1, 0), 11, "accent", Enum.Font.GothamBlack); hTitle.ZIndex = 604; addShimmer(hTitle, 1.8, 0.0)
-		local closeBtn = new("TextButton", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = COLORS.buttonBase, Text = "×", TextColor3 = COLORS.text, TextSize = 13, Font = Enum.Font.GothamBold, AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 605}, top)
-		corner(closeBtn, 6)
-		bindClick(closeBtn, function()
-			if animationEnabled and spinLaserState.panelZoom then
-				local tw = playTween(spinLaserState.panelZoom, 0.14, {Scale = 0.65}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-				if tw then tw.Completed:Connect(function() overlay.Visible = false end) else overlay.Visible = false end
-			else overlay.Visible = false end
-		end)
-
-		local scroll = new("ScrollingFrame", {Position = UDim2.new(0, 10, 0, 40), Size = UDim2.new(1, -20, 1, -48), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = COLORS.accent, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, ClipsDescendants = true, Active = true, ZIndex = 602}, panel)
-		new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, scroll)
-
-		local rLaser = createSpinToggleCard(scroll, "LASER KEPALA", 1, function() return spinLaserState.laserEnabled end, function() spinLaserState.laserEnabled = not spinLaserState.laserEnabled; syncSpinLaserModes() end)
-		local rHead = createSpinToggleCard(scroll, "KEPALA + GLITCH", 2, function() return spinLaserState.headSpinEnabled end, function() spinLaserState.headSpinEnabled = not spinLaserState.headSpinEnabled; syncSpinLaserModes() end)
-		local rBody = createSpinToggleCard(scroll, "BADAN BERPUTAR", 3, function() return spinLaserState.bodySpinEnabled end, function() spinLaserState.bodySpinEnabled = not spinLaserState.bodySpinEnabled; syncSpinLaserModes() end)
-
-		createSpinSliderRow(scroll, "SPEED LASER", spinLaserState.laserSpeed, 0.5, 60.0, 4, function(v) spinLaserState.laserSpeed = v end)
-		createSpinSliderRow(scroll, "SPEED KEPALA", spinLaserState.headSpinSpeed, 0.5, 120.0, 5, function(v) spinLaserState.headSpinSpeed = v end)
-		createSpinSliderRow(scroll, "SPEED BADAN", spinLaserState.bodySpinSpeed, 0.5, 120.0, 6, function(v) spinLaserState.bodySpinSpeed = v end)
-		createSpinSliderRow(scroll, "KEDALAMAN KEPALA", spinLaserState.headSinkDepth or 1.15, 0.2, 2.5, 7, function(v) spinLaserState.headSinkDepth = v end)
-		createSpinSliderRow(scroll, "HEAD SCALE", spinLaserState.headSizeScale or 1.0, 0.5, 8.0, 8, function(v) spinLaserState.headSizeScale = v end)
-
-		local optCard = new("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = COLORS.card, BackgroundTransparency = COLORS.cardTrans, BorderSizePixel = 0, LayoutOrder = 9, ZIndex = 603}, scroll)
-		corner(optCard, 8)
-		local beamBtn = new("TextButton", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 6, 0.5, 0), Size = UDim2.new(0.48, -8, 0, 22), BackgroundColor3 = COLORS.buttonBase, Text = "BEAMS: " .. tostring(spinLaserState.beamCount), TextColor3 = COLORS.text, TextSize = 9, Font = Enum.Font.GothamBold, AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 605}, optCard)
-		corner(beamBtn, 6)
-		bindClick(beamBtn, function()
-			spinLaserState.beamCount = spinLaserState.beamCount == 1 and 2 or (spinLaserState.beamCount == 2 and 4 or 1)
-			beamBtn.Text = "BEAMS: " .. tostring(spinLaserState.beamCount)
-			if spinLaserState.laserEnabled and LocalPlayer.Character then buildLaserVisuals(LocalPlayer.Character) end
-		end)
-		local colorBtn = new("TextButton", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.new(0.48, -8, 0, 22), BackgroundColor3 = COLORS.buttonBase, Text = "WARNA", TextColor3 = spinLaserState.colors[spinLaserState.colorIndex], TextSize = 9, Font = Enum.Font.GothamBold, AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 605}, optCard)
-		corner(colorBtn, 6)
-		bindClick(colorBtn, function()
-			spinLaserState.colorIndex = (spinLaserState.colorIndex % #spinLaserState.colors) + 1
-			local c = spinLaserState.colors[spinLaserState.colorIndex]
-			colorBtn.TextColor3 = c
-			for _, item in ipairs(spinLaserState.laserTips) do if item.beam and item.beam.Parent then item.beam.Color = ColorSequence.new(c) end end
-		end)
-
-		spinLaserState.refreshUI = function() rLaser(); rHead(); rBody() end
-	end
-
-	local nextVis = not spinLaserState.overlay.Visible
-	if nextVis then
-		spinLaserState.overlay.Visible = true
-		if spinLaserState.refreshUI then spinLaserState.refreshUI() end
-		if spinLaserState.panelZoom then
-			spinLaserState.panelZoom.Scale = 0.65
-			playTween(spinLaserState.panelZoom, 0.22, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+do
+	spinLaserState.createToggleCard = function(parent, titleStr, order, getActive, onToggle)
+		local card = new("Frame", {Name = "ToggleCard_" .. tostring(order), Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = COLORS.card, BackgroundTransparency = COLORS.cardTrans, BorderSizePixel = 0, LayoutOrder = order, ZIndex = 603}, parent)
+		bindTheme(card, "BackgroundColor3", "card"); bindTheme(card, "BackgroundTransparency", "cardTrans"); corner(card, 8)
+		local tLbl = textLabel(card, titleStr, UDim2.new(0, 8, 0, 0), UDim2.new(1, -64, 1, 0), 10, "text", Enum.Font.GothamBold); tLbl.ZIndex = 604; tLbl.TextWrapped = false; tLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		local btn = new("TextButton", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(48, 22), BackgroundColor3 = COLORS.buttonBase, Text = "OFF", TextColor3 = COLORS.text, TextSize = 9, Font = Enum.Font.GothamBold, AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 605}, card)
+		corner(btn, 6)
+		local function refresh()
+			local active = getActive()
+			btn.Text = active and "ON" or "OFF"
+			btn.TextColor3 = active and COLORS.green or COLORS.text
 		end
-	else
-		if animationEnabled and spinLaserState.panelZoom then
-			local tw = playTween(spinLaserState.panelZoom, 0.14, {Scale = 0.65}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			if tw then tw.Completed:Connect(function() spinLaserState.overlay.Visible = false end) else spinLaserState.overlay.Visible = false end
+		bindClick(btn, function() onToggle(); refresh() end)
+		refresh()
+		return refresh
+	end
+
+	spinLaserState.buildWindow = function()
+		if not SurfaceRoot or type(new) ~= "function" then
+			warn("[SECTOR X] Spin/Laser UI tidak dapat dibuat: SurfaceRoot/new tidak tersedia.")
+			return
+		end
+
+
+		-- Komponen UI dan state disimpan di spinLaserState agar scope ini ringan.
+		spinLaserState.overlay = new("Frame", {
+			Name = "SectorX_SpinLaserOverlay",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 600,
+			Active = true
+		}, SurfaceRoot)
+		if not spinLaserState.overlay then return end
+
+		spinLaserState.panel = new("Frame", {
+			Name = "SpinLaserPanel",
+			Size = UDim2.fromScale(0.214, 0.431),
+			Position = UDim2.fromScale(0.5, 0.5),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = Color3.fromRGB(13, 13, 16),
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			ClipsDescendants = true,
+			ZIndex = 601,
+			Active = true
+		}, spinLaserState.overlay)
+		if not spinLaserState.panel then
+			spinLaserState.overlay:Destroy()
+			spinLaserState.overlay = nil
+			return
+		end
+
+		if type(attachMenuBg) == "function" then
+			pcall(attachMenuBg, spinLaserState.panel, "SpinLaserPanel", true)
+		end
+
+		spinLaserState.panelZoom = new("UIScale", {Scale = 0.65}, spinLaserState.panel)
+		if type(corner) == "function" then corner(spinLaserState.panel, 14) end
+
+		new("UIGradient", {
+			Rotation = 35,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(9, 9, 12)),
+				ColorSequenceKeypoint.new(0.42, Color3.fromRGB(24, 24, 31)),
+				ColorSequenceKeypoint.new(0.75, Color3.fromRGB(16, 17, 23)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(7, 7, 10))
+			})
+		}, spinLaserState.panel)
+
+		spinLaserState.border = new("UIStroke", {
+			Thickness = 1.5,
+			Transparency = 0.12,
+			Color = Color3.fromRGB(185, 192, 210),
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		}, spinLaserState.panel)
+
+		if spinLaserState.border then
+		spinLaserState.borderGradient = new("UIGradient", {
+			Rotation = 0,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(75, 78, 92)),
+				ColorSequenceKeypoint.new(0.35, Color3.fromRGB(205, 210, 225)),
+				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(0.7, Color3.fromRGB(145, 153, 173)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(65, 68, 82))
+			})
+		}, spinLaserState.border)
+		end
+		-- The panel already owns a rotating border gradient; mark/reuse it instead of
+		-- creating a second gradient or a second animation loop.
+		sxEnsureAnimatedOuterStroke(spinLaserState.panel, 1.65)
+
+		spinLaserState.top = new("Frame", {
+			Name = "SpinLaserHeader",
+			Position = UDim2.fromOffset(0, 0),
+			Size = UDim2.new(1, 0, 0, 35),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = 603,
+			Active = false
+		}, spinLaserState.panel)
+
+		spinLaserState.dragZone = new("TextButton", {
+			Name = "DragZone",
+			Position = UDim2.fromOffset(0, 0),
+			Size = UDim2.new(1, -72, 1, 0),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Text = "",
+			AutoButtonColor = false,
+			Active = true,
+			ZIndex = 604
+		}, spinLaserState.top)
+
+		if spinLaserState.dragZone and type(textLabel) == "function" then
+			spinLaserState.hTitle = textLabel(spinLaserState.dragZone, "LASER & SPIN", UDim2.fromOffset(10, 0), UDim2.new(1, -12, 1, 0), 11, "accent", Enum.Font.GothamBlack)
+		end
+		if spinLaserState.hTitle then
+			spinLaserState.hTitle.ZIndex = 605
+			spinLaserState.hTitle.TextWrapped = false
+			spinLaserState.titleGradient = new("UIGradient", {
+			Rotation = 15,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(100, 105, 120)),
+				ColorSequenceKeypoint.new(0.42, Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(0.55, Color3.fromRGB(195, 205, 225)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(100, 105, 120))
+			})
+			}, spinLaserState.hTitle)
+		end
+
+		spinLaserState.minimizeBtn = new("TextButton", {
+			Name = "MinimizeButton",
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -46, 0.5, 0),
+			Size = UDim2.fromOffset(20, 20),
+			BackgroundColor3 = Color3.fromRGB(29, 30, 38),
+			Text = "-",
+			TextColor3 = Color3.fromRGB(240, 242, 248),
+			TextSize = 12,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			ZIndex = 606
+		}, spinLaserState.top)
+		if spinLaserState.minimizeBtn then
+			if type(corner) == "function" then corner(spinLaserState.minimizeBtn, 6) end
+			if type(applyBindableHoverSize) == "function" then applyBindableHoverSize(spinLaserState.minimizeBtn, 1.08, 0.92) end
+		end
+
+		spinLaserState.closeBtn = new("TextButton", {
+			Name = "CloseButton",
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -8, 0.5, 0),
+			Size = UDim2.fromOffset(20, 20),
+			BackgroundColor3 = Color3.fromRGB(29, 30, 38),
+			Text = "x",
+			TextColor3 = Color3.fromRGB(240, 242, 248),
+			TextSize = 11,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			ZIndex = 606
+		}, spinLaserState.top)
+		if spinLaserState.closeBtn then
+			if type(corner) == "function" then corner(spinLaserState.closeBtn, 6) end
+			if type(applyBindableHoverSize) == "function" then applyBindableHoverSize(spinLaserState.closeBtn, 1.08, 0.92) end
+		end
+
+		spinLaserState.divider = new("Frame", {
+			Name = "HeaderDivider",
+			Position = UDim2.fromOffset(10, 35),
+			Size = UDim2.new(1, -20, 0, 1),
+			BackgroundColor3 = Color3.fromRGB(125, 130, 150),
+			BackgroundTransparency = 0.55,
+			BorderSizePixel = 0,
+			ZIndex = 607
+		}, spinLaserState.panel)
+
+		spinLaserState.topLine = new("Frame", {
+			Name = "TopShimmerLine",
+			Position = UDim2.fromOffset(14, 1),
+			Size = UDim2.new(1, -28, 0, 1),
+			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+			BackgroundTransparency = 0.12,
+			BorderSizePixel = 0,
+			ZIndex = 610
+		}, spinLaserState.panel)
+
+		if spinLaserState.topLine then
+		spinLaserState.lineGradient = new("UIGradient", {
+			Rotation = 0,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(75, 78, 92)),
+				ColorSequenceKeypoint.new(0.42, Color3.fromRGB(180, 190, 210)),
+				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+				ColorSequenceKeypoint.new(0.58, Color3.fromRGB(180, 190, 210)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(75, 78, 92))
+			}),
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.85),
+				NumberSequenceKeypoint.new(0.5, 0),
+				NumberSequenceKeypoint.new(1, 0.85)
+			})
+		}, spinLaserState.topLine)
+		end
+
+		spinLaserState.scroll = new("ScrollingFrame", {
+			Name = "SpinLaserContent",
+			Position = UDim2.fromOffset(10, 42),
+			Size = UDim2.new(1, -20, 1, -51),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = Color3.fromRGB(165, 175, 195),
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ClipsDescendants = true,
+			Active = true,
+			ZIndex = 602
+		}, spinLaserState.panel)
+
+		if spinLaserState.scroll then
+			new("UIListLayout", {
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder
+			}, spinLaserState.scroll)
+		end
+
+		-- Terima helper baru di state; fallback hanya untuk menjaga kompatibilitas
+		-- bila helper lama masih dideklarasikan di scope induk.
+		spinLaserState.syncModes = spinLaserState.syncModes or spinLaserState.syncSpinLaserModes or syncSpinLaserModes
+		spinLaserState.createSliderRow = spinLaserState.createSliderRow or spinLaserState.createSpinSliderRow or createSpinSliderRow
+		spinLaserState.buildVisuals = spinLaserState.buildVisuals or spinLaserState.buildLaserVisuals or buildLaserVisuals
+
+		if not spinLaserState.scroll or type(spinLaserState.createToggleCard) ~= "function" then
+			warn("[SECTOR X] Helper toggle Spin/Laser tidak tersedia.")
+			return
+		end
+
+		spinLaserState.rLaser = spinLaserState.createToggleCard(spinLaserState.scroll, "LASER KEPALA", 1, function()
+			return spinLaserState.laserEnabled
+		end, function()
+			spinLaserState.laserEnabled = not spinLaserState.laserEnabled
+			if type(spinLaserState.syncModes) == "function" then spinLaserState.syncModes() end
+		end)
+
+		spinLaserState.rHead = spinLaserState.createToggleCard(spinLaserState.scroll, "KEPALA + GLITCH", 2, function()
+			return spinLaserState.headSpinEnabled
+		end, function()
+			spinLaserState.headSpinEnabled = not spinLaserState.headSpinEnabled
+			if type(spinLaserState.syncModes) == "function" then spinLaserState.syncModes() end
+		end)
+
+		spinLaserState.rBody = spinLaserState.createToggleCard(spinLaserState.scroll, "BADAN BERPUTAR", 3, function()
+			return spinLaserState.bodySpinEnabled
+		end, function()
+			spinLaserState.bodySpinEnabled = not spinLaserState.bodySpinEnabled
+			if type(spinLaserState.syncModes) == "function" then spinLaserState.syncModes() end
+		end)
+
+		if type(spinLaserState.createSliderRow) == "function" then
+			spinLaserState.createSliderRow(spinLaserState.scroll, "SPEED LASER", spinLaserState.laserSpeed or 4, 0.5, 60.0, 4, function(v) spinLaserState.laserSpeed = v end)
+			spinLaserState.createSliderRow(spinLaserState.scroll, "SPEED KEPALA", spinLaserState.headSpinSpeed or 5, 0.5, 120.0, 5, function(v) spinLaserState.headSpinSpeed = v end)
+			spinLaserState.createSliderRow(spinLaserState.scroll, "SPEED BADAN", spinLaserState.bodySpinSpeed or 6, 0.5, 120.0, 6, function(v) spinLaserState.bodySpinSpeed = v end)
+			spinLaserState.createSliderRow(spinLaserState.scroll, "KEDALAMAN KEPALA", spinLaserState.headSinkDepth or 1.15, 0.2, 2.5, 7, function(v) spinLaserState.headSinkDepth = v end)
+			spinLaserState.createSliderRow(spinLaserState.scroll, "HEAD SCALE", spinLaserState.headSizeScale or 1.0, 0.5, 8.0, 8, function(v) spinLaserState.headSizeScale = v end)
 		else
-			spinLaserState.overlay.Visible = false
+			warn("[SECTOR X] Helper slider Spin/Laser tidak tersedia.")
+		end
+
+		spinLaserState.optCard = new("Frame", {
+			Name = "LaserOptions",
+			Size = UDim2.new(1, 0, 0, 34),
+			BackgroundColor3 = COLORS.card,
+			BackgroundTransparency = COLORS.cardTrans,
+			BorderSizePixel = 0,
+			LayoutOrder = 9,
+			ZIndex = 603
+		}, spinLaserState.scroll)
+		if spinLaserState.optCard and type(corner) == "function" then corner(spinLaserState.optCard, 8) end
+
+		spinLaserState.beamBtn = new("TextButton", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 6, 0.5, 0),
+			Size = UDim2.new(0.48, -8, 0, 22),
+			BackgroundColor3 = COLORS.buttonBase,
+			Text = "BEAMS: " .. tostring(spinLaserState.beamCount or 1),
+			TextColor3 = COLORS.text,
+			TextSize = 9,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			ZIndex = 605
+		}, spinLaserState.optCard)
+		if spinLaserState.beamBtn then
+			if type(corner) == "function" then corner(spinLaserState.beamBtn, 6) end
+			if type(bindClick) == "function" then
+				bindClick(spinLaserState.beamBtn, function()
+					spinLaserState.beamCount = spinLaserState.beamCount == 1 and 2 or (spinLaserState.beamCount == 2 and 4 or 1)
+					if spinLaserState.beamBtn then spinLaserState.beamBtn.Text = "BEAMS: " .. tostring(spinLaserState.beamCount) end
+					if spinLaserState.laserEnabled and LocalPlayer and LocalPlayer.Character and type(spinLaserState.buildVisuals) == "function" then
+						spinLaserState.buildVisuals(LocalPlayer.Character)
+					end
+				end)
+			end
+		end
+
+		spinLaserState.colorBtn = new("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -6, 0.5, 0),
+			Size = UDim2.new(0.48, -8, 0, 22),
+			BackgroundColor3 = COLORS.buttonBase,
+			Text = "WARNA",
+			TextColor3 = (spinLaserState.colors and spinLaserState.colors[spinLaserState.colorIndex or 1]) or COLORS.text,
+			TextSize = 9,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			ZIndex = 605
+		}, spinLaserState.optCard)
+		if spinLaserState.colorBtn then
+			if type(corner) == "function" then corner(spinLaserState.colorBtn, 6) end
+			if type(bindClick) == "function" then
+				bindClick(spinLaserState.colorBtn, function()
+					if type(spinLaserState.colors) ~= "table" or #spinLaserState.colors == 0 then return end
+					spinLaserState.colorIndex = ((spinLaserState.colorIndex or 1) % #spinLaserState.colors) + 1
+					if spinLaserState.colorBtn then spinLaserState.colorBtn.TextColor3 = spinLaserState.colors[spinLaserState.colorIndex] end
+					for _, item in ipairs(spinLaserState.laserTips or {}) do
+						if item and item.beam and item.beam.Parent then
+							item.beam.Color = ColorSequence.new(spinLaserState.colors[spinLaserState.colorIndex])
+						end
+					end
+				end)
+			end
+		end
+
+		spinLaserState.resizeGrip = new("TextButton", {
+			Name = "ResizeGrip",
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -3, 1, -3),
+			Size = UDim2.fromOffset(17, 17),
+			BackgroundTransparency = 1,
+			Text = "◢",
+			TextColor3 = Color3.fromRGB(205, 210, 225),
+			TextSize = 12,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			ZIndex = 610
+		}, spinLaserState.panel)
+		if spinLaserState.resizeGrip and type(applyBindableHoverSize) == "function" then
+			applyBindableHoverSize(spinLaserState.resizeGrip, 1.12, 0.9)
+		end
+
+		-- The modal overlay is the SurfaceGui root; the panel is the physical
+		-- tilt pivot and pointer hit area. This preserves the modal click shield.
+		if not spinLaserState.card3D and type(SXState.createCard3DTiltSurface) == "function" then
+			spinLaserState.card3D = SXState.createCard3DTiltSurface(
+				spinLaserState.overlay,
+				SurfaceRoot,
+				spinLaserState.overlay.Position,
+				spinLaserState.overlay.Size,
+				nil,
+				{canvasMode = "viewport", pivotObject = spinLaserState.panel, hitObject = spinLaserState.panel, menuKey = "SpinLaserPanel", maxAngle = 13, springSpeed = 18}
+			)
+		end
+
+		spinLaserState.refreshUI = function()
+			if type(spinLaserState.rLaser) == "function" then spinLaserState.rLaser() end
+			if type(spinLaserState.rHead) == "function" then spinLaserState.rHead() end
+			if type(spinLaserState.rBody) == "function" then spinLaserState.rBody() end
+		end
+
+		spinLaserState.collapsed = false
+		spinLaserState.savedSize = spinLaserState.panel.Size
+		spinLaserState.transitionId = 0
+
+		spinLaserState.setWindowVisible = function(visible)
+			spinLaserState.transitionId = (spinLaserState.transitionId or 0) + 1
+			spinLaserState.currentId = spinLaserState.transitionId
+			if not spinLaserState.overlay or not spinLaserState.overlay.Parent then return end
+
+			if visible then
+				spinLaserState.overlay.Visible = true
+				if type(spinLaserState.refreshUI) == "function" then spinLaserState.refreshUI() end
+				if spinLaserState.panelZoom then
+					if animationEnabled and type(playTween) == "function" then
+						spinLaserState.panelZoom.Scale = 0.65
+						playTween(spinLaserState.panelZoom, 0.23, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+					else
+						spinLaserState.panelZoom.Scale = 1
+					end
+				end
+			else
+				if animationEnabled and spinLaserState.panelZoom and type(playTween) == "function" then
+					local tween = playTween(spinLaserState.panelZoom, 0.2, {Scale = 0.65}, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+					if tween and tween.Completed then
+						tween.Completed:Connect(function(playbackState)
+							if playbackState == Enum.PlaybackState.Completed
+								and spinLaserState.currentId == spinLaserState.transitionId
+								and spinLaserState.overlay and spinLaserState.overlay.Parent then
+								spinLaserState.overlay.Visible = false
+							end
+						end)
+					else
+						spinLaserState.overlay.Visible = false
+					end
+				else
+					if spinLaserState.panelZoom then spinLaserState.panelZoom.Scale = 0.65 end
+					spinLaserState.overlay.Visible = false
+				end
+			end
+		end
+
+		if spinLaserState.minimizeBtn and type(bindClick) == "function" then
+			bindClick(spinLaserState.minimizeBtn, function()
+				if not spinLaserState.panel or not spinLaserState.scroll or not spinLaserState.resizeGrip then return end
+				spinLaserState.collapsed = not spinLaserState.collapsed
+				if spinLaserState.collapsed then
+					spinLaserState.savedSize = spinLaserState.panel.Size
+					spinLaserState.scroll.Visible = false
+					spinLaserState.resizeGrip.Visible = false
+					spinLaserState.minimizeBtn.Text = "+"
+					spinLaserState.targetSize = UDim2.new(spinLaserState.savedSize.X.Scale, spinLaserState.savedSize.X.Offset, 0, 35)
+					if animationEnabled and type(playTween) == "function" then
+						playTween(spinLaserState.panel, 0.18, {Size = spinLaserState.targetSize}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+					else
+						spinLaserState.panel.Size = spinLaserState.targetSize
+					end
+				else
+					spinLaserState.minimizeBtn.Text = "-"
+					spinLaserState.scroll.Visible = true
+					spinLaserState.resizeGrip.Visible = true
+					if animationEnabled and type(playTween) == "function" then
+						playTween(spinLaserState.panel, 0.2, {Size = spinLaserState.savedSize}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+					else
+						spinLaserState.panel.Size = spinLaserState.savedSize
+					end
+				end
+			end)
+		end
+
+		if spinLaserState.closeBtn and type(bindClick) == "function" then
+			bindClick(spinLaserState.closeBtn, function()
+				if type(spinLaserState.setWindowVisible) == "function" then spinLaserState.setWindowVisible(false) end
+			end)
+		end
+
+		spinLaserState.dragging = false
+		spinLaserState.resizing = false
+		spinLaserState.dragMouse = false
+		spinLaserState.resizeMouse = false
+		spinLaserState.dragTouch = nil
+		spinLaserState.resizeTouch = nil
+		spinLaserState.dragStart = nil
+		spinLaserState.startPosition = nil
+		spinLaserState.resizeStart = nil
+		spinLaserState.resizeStartSize = nil
+
+		if spinLaserState.dragZone and spinLaserState.dragZone:IsA("GuiObject") then
+			spinLaserState.dragZone.InputBegan:Connect(function(input)
+				if not spinLaserState.panel or not spinLaserState.panel.Parent then return end
+				if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					spinLaserState.dragging, spinLaserState.dragMouse, spinLaserState.dragTouch = true, true, nil
+				elseif input.UserInputType == Enum.UserInputType.Touch then
+					spinLaserState.dragging, spinLaserState.dragMouse, spinLaserState.dragTouch = true, false, input
+				else
+					return
+				end
+				spinLaserState.dragStart = Vector2.new(input.Position.X, input.Position.Y)
+				spinLaserState.startPosition = spinLaserState.panel.Position
+			end)
+		end
+
+		if spinLaserState.resizeGrip and spinLaserState.resizeGrip:IsA("GuiObject") then
+			spinLaserState.resizeGrip.InputBegan:Connect(function(input)
+				if spinLaserState.collapsed or not spinLaserState.panel then return end
+				if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					spinLaserState.resizing, spinLaserState.resizeMouse, spinLaserState.resizeTouch = true, true, nil
+				elseif input.UserInputType == Enum.UserInputType.Touch then
+					spinLaserState.resizing, spinLaserState.resizeMouse, spinLaserState.resizeTouch = true, false, input
+				else
+					return
+				end
+				spinLaserState.resizeStart = Vector2.new(input.Position.X, input.Position.Y)
+				spinLaserState.resizeStartSize = spinLaserState.panel.AbsoluteSize
+			end)
+		end
+
+		if UserInputService then
+			UserInputService.InputChanged:Connect(function(input)
+				if not spinLaserState.overlay or not spinLaserState.overlay.Parent or not spinLaserState.panel then return end
+				local camera = Workspace and Workspace.CurrentCamera
+				local viewport = (camera and camera.ViewportSize) or Vector2.new(1280, 720)
+				local pointer = Vector2.new(input.Position.X, input.Position.Y)
+
+				if spinLaserState.dragging and spinLaserState.dragStart and spinLaserState.startPosition
+					and ((spinLaserState.dragMouse and input.UserInputType == Enum.UserInputType.MouseMovement)
+						or (spinLaserState.dragTouch and input == spinLaserState.dragTouch)) then
+					local delta = pointer - spinLaserState.dragStart
+					spinLaserState.panel.Position = UDim2.fromScale(
+						math.clamp(spinLaserState.startPosition.X.Scale + delta.X / math.max(viewport.X, 1), 0.04, 0.96),
+						math.clamp(spinLaserState.startPosition.Y.Scale + delta.Y / math.max(viewport.Y, 1), 0.04, 0.96)
+					)
+				end
+
+				if spinLaserState.resizing and spinLaserState.resizeStart and spinLaserState.resizeStartSize
+					and ((spinLaserState.resizeMouse and input.UserInputType == Enum.UserInputType.MouseMovement)
+						or (spinLaserState.resizeTouch and input == spinLaserState.resizeTouch)) then
+					local delta = pointer - spinLaserState.resizeStart
+					local maxWidth, maxHeight = viewport.X * 0.92, viewport.Y * 0.92
+					local width = math.clamp(spinLaserState.resizeStartSize.X + delta.X, math.min(200, maxWidth), maxWidth)
+					local height = math.clamp(spinLaserState.resizeStartSize.Y + delta.Y, math.min(160, maxHeight), maxHeight)
+					spinLaserState.panel.Size = UDim2.fromScale(width / math.max(viewport.X, 1), height / math.max(viewport.Y, 1))
+					spinLaserState.savedSize = spinLaserState.panel.Size
+				end
+			end)
+
+			UserInputService.InputEnded:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					if spinLaserState.dragMouse then
+						spinLaserState.dragging, spinLaserState.dragMouse, spinLaserState.dragStart, spinLaserState.startPosition = false, false, nil, nil
+					end
+					if spinLaserState.resizeMouse then
+						spinLaserState.resizing, spinLaserState.resizeMouse, spinLaserState.resizeStart, spinLaserState.resizeStartSize = false, false, nil, nil
+					end
+				elseif input == spinLaserState.dragTouch then
+					spinLaserState.dragging, spinLaserState.dragTouch, spinLaserState.dragStart, spinLaserState.startPosition = false, nil, nil, nil
+				elseif input == spinLaserState.resizeTouch then
+					spinLaserState.resizing, spinLaserState.resizeTouch, spinLaserState.resizeStart, spinLaserState.resizeStartSize = false, nil, nil, nil
+				end
+			end)
+		end
+
+		spinLaserState.shimmerElapsed = 0
+		if RunService and RunService.RenderStepped then
+			spinLaserState.uiShimmerConn = RunService.RenderStepped:Connect(function(dt)
+				if not spinLaserState.panel or not spinLaserState.panel.Parent then
+					if spinLaserState.uiShimmerConn then
+						spinLaserState.uiShimmerConn:Disconnect()
+						spinLaserState.uiShimmerConn = nil
+					end
+					return
+				end
+
+				spinLaserState.shimmerElapsed += math.min(math.max(dt, 0), 0.05)
+				if spinLaserState.borderGradient then
+					spinLaserState.borderGradient.Rotation = (spinLaserState.shimmerElapsed * 24) % 360
+				end
+				if spinLaserState.titleGradient then
+					spinLaserState.titleGradient.Offset = Vector2.new(-1 + ((spinLaserState.shimmerElapsed * 0.65) % 2), 0)
+				end
+				if spinLaserState.lineGradient then
+					spinLaserState.lineGradient.Offset = Vector2.new(-1 + ((spinLaserState.shimmerElapsed * 0.85) % 2), 0)
+				end
+			end)
+		end
+	end
+
+	_G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu = function()
+		if (not spinLaserState.overlay or not spinLaserState.overlay.Parent) and type(spinLaserState.buildWindow) == "function" then
+			spinLaserState.buildWindow()
+		end
+		if spinLaserState.overlay and spinLaserState.overlay.Parent and type(spinLaserState.setWindowVisible) == "function" then
+			spinLaserState.setWindowVisible(not spinLaserState.overlay.Visible)
 		end
 	end
 end
-
-_G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu = openSpinLaserMenu
+end)()
 
 _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
+	local playerDisplayName = (LocalPlayer and (LocalPlayer.DisplayName or LocalPlayer.Name)) or "PLAYER"
+	local playerName = (LocalPlayer and LocalPlayer.Name) or "PLAYER"
+	local playerUserId = (LocalPlayer and LocalPlayer.UserId) or 0
 	if tabName == "HOME" then
 		return {
-			{title = "WELCOME, " .. string.upper(LocalPlayer.DisplayName), description = "Tekan Q untuk buka/tutup menu.", buttonText = "READY", callback = function() notify("SECTOR X SIAP.", "success") end},
-			{title = "MUSIC OVERLAY", description = "Tampilkan/sembunyikan panel musik.", buttonText = musicOverlayEnabled and "HIDE" or "SHOW", callback = function() musicOverlayEnabled = not musicOverlayEnabled; setMusicBarVisible(musicOverlayEnabled); renderPage("HOME") end},
-			{title = "PROFILE", description = "@" .. LocalPlayer.Name .. " • ID " .. tostring(LocalPlayer.UserId), buttonText = "COPY", callback = function() notify(copyText(LocalPlayer.UserId) and "ID COPIED." or tostring(LocalPlayer.UserId), "success") end},
+			{title = "WELCOME, " .. string.upper(playerDisplayName), description = "Tekan Q untuk buka/tutup menu.", buttonText = "READY", callback = function() notify("SECTOR X SIAP.", "success") end},
+			{title = "MUSIC OVERLAY", description = "Tampilkan/sembunyikan panel musik.", buttonText = SXState.musicOverlayEnabled and "HIDE" or "SHOW", callback = function() SXState.musicOverlayEnabled = not SXState.musicOverlayEnabled; SXState.setMusicBarVisible(SXState.musicOverlayEnabled); renderPage("HOME") end},
+			{title = "PROFILE", description = "@" .. playerName .. " • ID " .. tostring(playerUserId), buttonText = "COPY", callback = function() notify(copyText(playerUserId) and "ID COPIED." or tostring(playerUserId), "success") end},
 			{title = "EXECUTION", description = "Fly, ESP, Remote, Dex, Builder.", buttonText = "OPEN", callback = function() currentTab = "EXE"; updateNavSelection(); renderPage("EXE") end},
 		}
 	elseif tabName == "EXE" then
 		return {
-			{title = "COPY MAP (Aldybeee Fire)", description = "Save RBXL + Terrain + Script langsung.", buttonText = "OPEN", callback = function() launchCopyMap(); notify("COPY MAP TOGGLED.", "success") end},
-			{title = "SPAM REMOTE", description = "Scan & Call Remote (Obsidian).", buttonText = "OPEN", callback = function() launchRemoteControl(); notify("REMOTE CONTROL TOGGLED.", "success") end},
-			{title = "SPAM CHAT", description = "Kirim pesan & import list chat (0s).", buttonText = "OPEN", callback = function() launchChatPanel(); notify("CHAT PANEL TOGGLED.", "success") end},
-			{title = "SPAM DONATE", description = "Scan DevProduct, GamePass & auto-cari remote beli.", buttonText = "OPEN", callback = function() launchDonationPanel(); notify("DONATION PANEL TOGGLED.", "success") end},
-			{title = "FLY NOCLIP", description = "Tembus tembok & objek saat jalan atau terbang.", buttonText = "TOGGLE", callback = function() SXState.toggleNoclip() end},
-			{title = "PANIC UNLOAD", description = "Hapus semua GUI Sector X & hentikan proteksi.", buttonText = "UNLOAD", callback = function() runPanicCleanup() end},
-			{title = "MAGNET PART", description = "Tarik & orbitkan part + lepas ayunan.", buttonText = "OPEN", callback = function() launchMagnetPart(); notify("MAGNET PART TOGGLED.", "success") end},
-			{title = "UTILITY & TOOLS", description = "TP/Spectate, Waypoint, Server Hop, World, FPS Boost & Remote Spy.", buttonText = "OPEN", callback = function() launchUtilityPanel(); notify("UTILITY PANEL TOGGLED.", "success") end},
-			{title = "LASER & SPIN", description = "Laser kepala, glitch & spin badan.", buttonText = "OPEN", callback = function() if _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu then _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu() end end},
-			{title = "FLING PLAYER", description = "Fling via unanchored parts.", buttonText = "OPEN", callback = function() launchFlingGui(); notify("FLING GUI TOGGLED.", "success") end},
+            {title = "FLY NOCLIP", description = "Tembus tembok & objek saat jalan atau terbang.", buttonText = "RUN", callback = function() SXState.toggleNoclip() end},
+			{title = "COPY MAP (SERVER SIDE)", description = "Save RBXL + Terrain + Script langsung.", buttonText = "RUN", callback = function() launchCopyMap(); notify("COPY MAP TOGGLED.", "success") end},
+			{title = "SPAM REMOTE", description = "Scan & Call Remote (Obsidian).", buttonText = "RUN", callback = function() launchRemoteControl(); notify("REMOTE CONTROL TOGGLED.", "success") end},
+			{title = "SPAM CHAT", description = "Kirim pesan & import list chat (0s).", buttonText = "RUN", callback = function() launchChatPanel(); notify("CHAT PANEL TOGGLED.", "success") end},
+			{title = "SPAM DONATE", description = "Scan DevProduct, GamePass & auto-cari remote beli.", buttonText = "RUN", callback = function() launchDonationPanel(); notify("DONATION PANEL TOGGLED.", "success") end},
+			{title = "MAGNET PART", description = "Tarik & orbitkan part + lepas ayunan.", buttonText = "RUN", callback = function() launchMagnetPart(); notify("MAGNET PART TOGGLED.", "success") end},
+			{title = "SPECTATE/TP", description = "TP/Spectate, Waypoint, Server Hop, World, FPS Boost & Remote Spy.", buttonText = "RUN", callback = function() launchUtilityPanel(); notify("UTILITY PANEL TOGGLED.", "success") end},
+			{title = "LASER & SPIN", description = "Laser kepala, glitch & spin badan.", buttonText = "RUN", callback = function() if _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu then _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu() end end},
+			{title = "FLING PLAYER", description = "Fling via unanchored parts.", buttonText = "RUN", callback = function() launchFlingGui(); notify("FLING GUI TOGGLED.", "success") end},
 			{title = serverSyncEnabled and "SERVER BUILDER" or "LOCAL BUILDER", description = "Editor map & freecam (Hotkey: T).", buttonText = SXState.buildModeEnabled and "ON" or "OPEN", callback = function() SXState.toggleLocalBuilder() end},
 			{title = "PLAYER ESP", description = (SXState.espEnabled and "ACTIVE" or "OFF") .. " • Hotkey: F", buttonText = SXState.espEnabled and "OFF" or "ON", callback = function() SXState.togglePlayerESP() end},
-			{title = "ALDYBEEE DEX", description = "Explorer, Properties, Script Viewer & Tools.", buttonText = "OPEN", callback = function() launchAldybeeeDex(); notify("ALDYBEEE DEX OPENED.", "success") end},
-			{title = "SPAM REMOTE V2", description = "Scan Remote, Fire All, Announce & Log Respon Server.", buttonText = "OPEN", callback = function() toggleAldybeeeSecurityTester(); notify("SECURITY TESTER TOGGLED.", "success") end},
-			{title = "SAFETY TCS", description = "Audit ChatVersion & Remotes.", buttonText = "SCAN", callback = function() openChatSecScanner() end},
-			{title = "ADMIN SCANNER", description = "Deteksi Owner / Admin server.", buttonText = "SCAN", callback = function() scanServerAdmins() end},
+			{title = "DEX EXPLORER", description = "Explorer, Properties, Notepad Source Editor & Tools.", buttonText = "RUN", callback = function() launchAldybeeeDex(); notify("ALDYBEEE DEX OPENED.", "success") end},
+			{title = "SCAN TCS", description = "Audit Announcement & Chat, serta TCS Remotes.", buttonText = "RUN", callback = function() SXState.openTextChatAudit() end},
+			{title = "ADMIN SCANNER", description = "Deteksi Owner / Admin server.", buttonText = "RUN", callback = function() scanServerAdmins() end},
 			{title = "X-RAY VISION", description = (SXState.xrayEnabled and "ACTIVE" or "OFF") .. " • Tembus tembok.", buttonText = SXState.xrayEnabled and "OFF" or "ON", callback = function() SXState.toggleXRay() end},
 			{title = "FLY CONTROL", description = (SXState.flyActive and "ACTIVE" or "OFF") .. " • Hotkey: E", buttonText = SXState.flyActive and "STOP" or "START", callback = function() requestFlyToggle(); task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end) end},
 			{title = "FLY SPEED", description = "Speed: " .. tostring(SXState.flySpeed) .. " • ↑/↓", buttonText = "+15", callback = function() adjustFlySpeed(15) end},
 			{title = "WALK SPEED", description = (SXState.walkSpeedEnabled and "ON" or "OFF") .. " • Val: " .. tostring(SXState.walkSpeedValue), buttonText = SXState.walkSpeedEnabled and "OFF" or "ON", callback = function() toggleWalkSpeed() end},
 			{title = "SPEED PRESET", description = "Current: " .. tostring(SXState.walkSpeedValue), buttonText = "NEXT", callback = function() cycleWalkSpeed() end},
 			{title = "RESET SPEED", description = "Kembalikan WalkSpeed normal.", buttonText = "RESET", callback = function() SXState.resetWalkSpeed(false) end},
+            {title = "STOP SC", description = "Hapus semua GUI Sector X & hentikan proteksi.", buttonText = "RUN", callback = function() runPanicCleanup() end},
 		}
 	elseif tabName == "FPP" then
 		return {
-			{title = "FPP COMBAT", description = "ESP, Chams, Aimlock (Hotkey: P).", buttonText = "OPEN", callback = function() launchFPP(); notify("FPP TOGGLED (P).", "success") end},
+			{title = "SCRIPTBLOX HUB", description = "Cari, favoritkan, salin & jalankan script langsung dari ScriptBlox.", buttonText = "RUN", callback = function() launchScriptBloxHub() end},
+			{title = "FE INVISIBLE", description = "Menghilang di server (Server-side R6/R15).", buttonText = "RUN", callback = function() toggleFEInvisible() end},
+			{title = "INF HIGH JUMP", description = "Loncat tinggi tak terbatas di udara.", buttonText = "RUN", callback = function() SXState.toggleInfHighJump() end},
+			{title = "FPP COMBAT", description = "ESP, Chams, Aimlock (Hotkey: P).", buttonText = "RUN", callback = function() launchFPP(); notify("FPP TOGGLED (P).", "success") end},
 		}
 	elseif tabName == "SETTINGS" then
 		return {
-			{title = "THEME", description = COLORS.name, buttonText = currentThemeKey == "BLACK" and "SHINY" or "OBSIDIAN", callback = function() applyTheme(currentThemeKey == "BLACK" and "SHINY" or "BLACK"); updateNavSelection() end},
-			{title = "MUSIC BAR", description = "Panel musik di atas layar.", buttonText = musicOverlayEnabled and "ON" or "OFF", callback = function() musicOverlayEnabled = not musicOverlayEnabled; setMusicBarVisible(musicOverlayEnabled); renderPage("SETTINGS") end},
+			{title = "THEME", description = COLORS.name, buttonText = currentThemeKey == "SHINY" and "OBSIDIAN" or "SHINY", callback = function() applyTheme(currentThemeKey == "SHINY" and "BLACK" or "SHINY"); updateNavSelection() end},
+			{title = "MUSIC BAR", description = "Panel musik di atas layar.", buttonText = SXState.musicOverlayEnabled and "ON" or "OFF", callback = function() SXState.musicOverlayEnabled = not SXState.musicOverlayEnabled; SXState.setMusicBarVisible(SXState.musicOverlayEnabled); renderPage("SETTINGS") end},
 			{title = "SIZE 100%", description = "Default 0.214 x 0.431.", buttonText = "SET", callback = function() setWindowSize(1.0) end},
 			{title = "SIZE 135%", description = "Lebih besar sedikit.", buttonText = "SET", callback = function() setWindowSize(1.35) end},
 			{title = "ANIMATIONS", description = "Shimmer & Zoom In/Out.", buttonText = animationEnabled and "ON" or "OFF", callback = function() animationEnabled = not animationEnabled; renderPage("SETTINGS") end},
@@ -28933,232 +34629,1324 @@ _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 end
 
 renderPage = function(tabName)
-	if not alive then return end
-	local meta; for _, item in ipairs(NAV) do if item.name == tabName then meta = item; break end end
+	if not alive or not pageTitle or not contentScroll or not searchBox then return end
+	local meta
+	for _, item in ipairs(NAV or {}) do
+		if item.name == tabName then meta = item; break end
+	end
 	if not meta then return end
 	pageTitle.Text = meta.title
-	for _, c in ipairs(contentScroll:GetChildren()) do if c ~= contentLayout and c:IsA("GuiObject") then c:Destroy() end end
-	local entries = _G.ALDYBEEE_SECTOR_X_PageEntries(tabName)
+	for _, child in ipairs(contentScroll:GetChildren()) do
+		if child ~= contentLayout and child:IsA("GuiObject") then child:Destroy() end
+	end
+	if type(_G.ALDYBEEE_SECTOR_X_PageEntries) ~= "function" then return end
+	local entries = _G.ALDYBEEE_SECTOR_X_PageEntries(tabName) or {}
 	local query = string.lower(searchBox.Text or "")
 	local count = 0
 	for _, entry in ipairs(entries) do
 		if query == "" or string.find(string.lower((entry.title or "") .. " " .. (entry.description or "")), query, 1, true) then
-			count += 1; makeCard(entry, count)
+			count += 1
+			if type(makeCard) == "function" then makeCard(entry, count) end
 		end
 	end
 	contentScroll.CanvasPosition = Vector2.new(0, 0)
 end
 
-searchBox:GetPropertyChangedSignal("Text"):Connect(function() renderPage(currentTab) end)
-
--- DRAG HEADER/SIDEBAR, RESIZE KANAN BAWAH & HOTKEYS
-local function inputIsPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
-
-local function beginHeaderDrag(i)
-	if minimized or windowHidden or busy or not inputIsPress(i) then return end
-	windowDragging = true
-	dragInput = i.UserInputType == Enum.UserInputType.Touch and i or nil
-	dragStart = Vector2.new(i.Position.X, i.Position.Y)
-	dragStartPosition = mainWindow.Position
+if searchBox and searchBox.GetPropertyChangedSignal then
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		if type(renderPage) == "function" then renderPage(currentTab) end
+	end)
 end
-topBar.InputBegan:Connect(beginHeaderDrag)
-sidebar.InputBegan:Connect(beginHeaderDrag)
 
-resizeHandle.InputBegan:Connect(function(i)
-	if minimized or windowHidden or busy or not inputIsPress(i) then return end
-	windowResizing = true
-	resizeInput = i.UserInputType == Enum.UserInputType.Touch and i or nil
-	resizeStart = Vector2.new(i.Position.X, i.Position.Y)
-	resizeStartAbsSize = mainWindow.AbsoluteSize
-end)
-
-floatingButton.InputBegan:Connect(function(i)
-	if not minimized or not inputIsPress(i) then return end
-	bubbleDragging = true; bubbleMoved = false
-	bubbleInput = i.UserInputType == Enum.UserInputType.Touch and i or nil
-	bubbleStart = Vector2.new(i.Position.X, i.Position.Y)
-	bubbleStartPosition = floatingButton.Position
-end)
-
-UserInputService.InputChanged:Connect(function(i)
-	if not alive then return end
-	local isMouse = i.UserInputType == Enum.UserInputType.MouseMovement
-	local isTouch = (dragInput and i == dragInput) or (resizeInput and i == resizeInput) or (bubbleInput and i == bubbleInput)
-	if not isMouse and not isTouch then return end
-	local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-	local curPos = Vector2.new(i.Position.X, i.Position.Y)
-
-	if windowDragging and dragStart and (isMouse or i == dragInput) then
-		local delta = curPos - dragStart
-		mainWindow.Position = UDim2.new(
-			math.clamp(dragStartPosition.X.Scale + delta.X / math.max(vp.X, 1), 0.1, 0.9),
-			dragStartPosition.X.Offset,
-			math.clamp(dragStartPosition.Y.Scale + delta.Y / math.max(vp.Y, 1), 0.08, 0.92),
-			dragStartPosition.Y.Offset
-		)
-		savedPosition = mainWindow.Position
-	elseif windowResizing and resizeStart and (isMouse or i == resizeInput) then
-		local delta = (curPos - resizeStart) * 2
-		local targetW = math.clamp(resizeStartAbsSize.X + delta.X, mainSizeConstraint.MinSize.X, math.min(mainSizeConstraint.MaxSize.X, vp.X * 0.96))
-		local targetH = math.clamp(resizeStartAbsSize.Y + delta.Y, mainSizeConstraint.MinSize.Y, math.min(mainSizeConstraint.MaxSize.Y, vp.Y * 0.94))
-		mainWindow.Size = UDim2.fromScale(targetW / math.max(vp.X, 1), targetH / math.max(vp.Y, 1))
-		savedSize = mainWindow.Size
-	elseif bubbleDragging and bubbleStart and (isMouse or i == bubbleInput) then
-		local delta = curPos - bubbleStart
-		if math.abs(delta.X) + math.abs(delta.Y) > 7 then bubbleMoved = true end
-		floatingButton.Position = UDim2.fromScale(
-			math.clamp(bubbleStartPosition.X.Scale + delta.X / math.max(vp.X, 1), 0.04, 0.96),
-			math.clamp(bubbleStartPosition.Y.Scale + delta.Y / math.max(vp.Y, 1), 0.05, 0.95)
-		)
+-- ==================== [ALDY SECTOR X - HEADER DRAG / RESIZE / INPUT] ====================
+-- DRAG HEADER ONLY + RESIZE + HOTKEYS
+-- A click is not a drag: wait for a small movement threshold and verify that
+-- the left mouse button is still held. This prevents a header click from
+-- changing the 3D card's screen position or appearing to drop toward the floor.
+do
+	-- Keep bookkeeping in SXState to avoid consuming more locals in this dense scope.
+	SXState.headerDrag = SXState.headerDrag or {}
+	SXState.headerDrag.threshold = 6
+	SXState.headerDrag.candidate = false
+	SXState.headerDrag.holding = false
+	SXState.headerDrag.mouseHeld = false
+	SXState.headerDrag.inputType = nil
+	SXState.headerDrag.touchInput = nil
+	SXState.headerDrag.start = nil
+	SXState.headerDrag.originPosition = nil
+	-- SurfaceGui GuiButton.InputBegan can report a surface-canvas position,
+	-- while UserInputService.InputChanged reports screen-space mouse movement.
+	-- Use one coordinate source for both ends of a mouse drag to avoid a jump
+	-- toward the bottom-right corner. Touch keeps the same InputObject.Position.
+	SXState.getHeaderPointerPosition = function(input)
+		if input and input.UserInputType ~= Enum.UserInputType.Touch and UserInputService.MouseEnabled then
+			return sxGetSurfacePointerPosition(input)
+		end
+		return input and sxGetSurfacePointerPosition(input) or Vector2.zero
 	end
-end)
-
-UserInputService.InputEnded:Connect(function(i)
-	if not inputIsPress(i) then return end
-	windowDragging = false; dragInput = nil; dragStart = nil; dragStartPosition = nil
-	windowResizing = false; resizeInput = nil; resizeStart = nil
-	if bubbleDragging then bubbleDragging = false; bubbleInput = nil; bubbleStart = nil; bubbleStartPosition = nil; if bubbleMoved then task.delay(0.18, function() bubbleMoved = false end) end end
-end)
-
-UserInputService.InputBegan:Connect(function(input, processed)
-	if UserInputService:GetFocusedTextBox() then return end
-	if input.KeyCode == Enum.KeyCode.Escape then
-		if SXState.chatSecOverlay and SXState.chatSecOverlay.Visible then closeChatSecScanner(); return end
+	SXState.clearHeaderDrag = function()
+		SXState.headerDrag.candidate = false
+		SXState.headerDrag.holding = false
+		SXState.headerDrag.mouseHeld = false
+		SXState.headerDrag.inputType = nil
+		SXState.headerDrag.touchInput = nil
+		SXState.headerDrag.start = nil
+		SXState.headerDrag.originPosition = nil
+		windowDragging = false
+		SXState.menuDragging = false
 	end
-	if processed then return end
-	if input.KeyCode == Enum.KeyCode.R then toggleWalkSpeed(); return end
-	if input.KeyCode == Enum.KeyCode.Q or input.KeyCode == Enum.KeyCode.RightControl then toggleMenu(); return end
-	if input.KeyCode == Enum.KeyCode.E then requestFlyToggle(); return end
-	if input.KeyCode == Enum.KeyCode.F then SXState.togglePlayerESP(); return end
-	if input.KeyCode == Enum.KeyCode.Up then adjustFlySpeed(10); return end
-	if input.KeyCode == Enum.KeyCode.Down then adjustFlySpeed(-10); return end
-end)
 
-local function pointerOverHub(x, y)
-	local ok, objects = pcall(function() return PlayerGui:GetGuiObjectsAtPosition(x, y) end)
-	if not ok then return false end
-	for _, object in ipairs(objects) do
-		if object:IsA("GuiObject") and object.Visible then
-			if object:IsDescendantOf(mainWindow) or (SXState.builderToolbar and object:IsDescendantOf(SXState.builderToolbar)) or object == floatingButton or object == reopenButton then
-				return true
+	if headerDragLabel and headerDragLabel:IsA("GuiButton") then
+		headerDragLabel.InputBegan:Connect(function(input)
+			if minimized or windowHidden or busy or not mainWindow or not mainWindow.Visible then return end
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+			SXState.headerDrag.candidate = true
+			SXState.headerDrag.holding = true
+			SXState.headerDrag.mouseHeld = input.UserInputType == Enum.UserInputType.MouseButton1
+			SXState.headerDrag.inputType = input.UserInputType
+			SXState.headerDrag.touchInput = input.UserInputType == Enum.UserInputType.Touch and input or nil
+			SXState.headerDrag.start = SXState.getHeaderPointerPosition(input)
+			SXState.headerDrag.originPosition = (SXState.card3DTilt and SXState.card3DTilt.basePosition) or savedPosition
+			windowDragging = false
+			SXState.menuDragging = false
+		end)
+	end
+
+	if resizeHandle and resizeHandle.InputBegan then resizeHandle.InputBegan:Connect(function(input)
+		if minimized or windowHidden or busy or not mainWindow then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		windowResizing = true
+		SXState.menuResizing = true
+		resizeInput = input.UserInputType == Enum.UserInputType.Touch and input or nil
+		resizeStart = SXState.getHeaderPointerPosition(input)
+		resizeStartAbsSize = mainWindow.AbsoluteSize
+	end) end
+
+	if floatingButton and floatingButton.InputBegan then floatingButton.InputBegan:Connect(function(input)
+		if not minimized then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		bubbleDragging = true
+		bubbleMoved = false
+		bubbleInput = input.UserInputType == Enum.UserInputType.Touch and input or nil
+		bubbleStart = SXState.getHeaderPointerPosition(input)
+		bubbleStartPosition = floatingButton.Position
+	end) end
+
+	if UserInputService then UserInputService.InputChanged:Connect(function(input)
+		if not alive then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement
+			and not (SXState.headerDrag.touchInput and input == SXState.headerDrag.touchInput)
+			and not (resizeInput and input == resizeInput)
+			and not (bubbleInput and input == bubbleInput) then
+			return
+		end
+
+		local camera = Workspace and Workspace.CurrentCamera
+		local viewport = (camera and camera.ViewportSize) or Vector2.new(1280, 720)
+		local pointer = (input.UserInputType == Enum.UserInputType.MouseMovement and UserInputService.MouseEnabled)
+			and sxGetSurfacePointerPosition(input)
+			or sxGetSurfacePointerPosition(input)
+		local minSize = (SXState.card3DTilt and SXState.card3DTilt.minimumPanelSize) or Vector2.new(180, 150)
+		local maxSize = Vector2.new(960, 680)
+		local currentSavedSize = savedSize or UDim2.fromScale(0.214, 0.431)
+
+		if SXState.headerDrag.candidate and SXState.headerDrag.start and SXState.headerDrag.originPosition then
+			if SXState.headerDrag.inputType == Enum.UserInputType.MouseButton1 then
+				if not SXState.headerDrag.mouseHeld then return end
+			elseif SXState.headerDrag.inputType == Enum.UserInputType.Touch and input ~= SXState.headerDrag.touchInput then
+				return
 			end
-			if object.Active or object:IsA("TextButton") or object:IsA("ImageButton") or object:IsA("TextBox") then
-				return true
+
+			local delta = pointer - SXState.headerDrag.start
+			if not windowDragging and delta.Magnitude >= SXState.headerDrag.threshold then
+				windowDragging = true
+				SXState.menuDragging = true
+			end
+			if windowDragging then
+				local nextPosition = UDim2.new(
+					math.clamp(SXState.headerDrag.originPosition.X.Scale + delta.X / math.max(viewport.X, 1), 0.1, 0.9),
+					SXState.headerDrag.originPosition.X.Offset,
+					math.clamp(SXState.headerDrag.originPosition.Y.Scale + delta.Y / math.max(viewport.Y, 1), 0.08, 0.92),
+					SXState.headerDrag.originPosition.Y.Offset
+				)
+				if SXState.card3DTilt then SXState.card3DTilt.setPosition(nextPosition) else mainWindow.Position = nextPosition end
+				savedPosition = nextPosition
+			end
+		elseif windowResizing and mainWindow and resizeStart and resizeStartAbsSize
+			and (input.UserInputType == Enum.UserInputType.MouseMovement or input == resizeInput) then
+			if input.UserInputType == Enum.UserInputType.MouseMovement
+				and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+				windowResizing = false
+				SXState.menuResizing = false
+				resizeInput = nil
+				resizeStart = nil
+				return
+			end
+			local delta = (pointer - resizeStart) * 2
+			local targetWidth = math.clamp(resizeStartAbsSize.X + delta.X, minSize.X, math.min(maxSize.X, viewport.X * 0.96))
+			local targetHeight = math.clamp(resizeStartAbsSize.Y + delta.Y, minSize.Y, math.min(maxSize.Y, viewport.Y * 0.94))
+			local nextSize = UDim2.fromScale(targetWidth / math.max(viewport.X, 1), targetHeight / math.max(viewport.Y, 1))
+			if SXState.card3DTilt then SXState.card3DTilt.setSize(nextSize, false) else mainWindow.Size = nextSize end
+			savedSize = nextSize
+		elseif bubbleDragging and floatingButton and bubbleStart and bubbleStartPosition
+			and (input.UserInputType == Enum.UserInputType.MouseMovement or input == bubbleInput) then
+			if input.UserInputType == Enum.UserInputType.MouseMovement
+				and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+				bubbleDragging = false
+				bubbleInput = nil
+				bubbleStart = nil
+				bubbleStartPosition = nil
+				return
+			end
+			local delta = pointer - bubbleStart
+			if delta.Magnitude > 7 then bubbleMoved = true end
+			floatingButton.Position = UDim2.fromScale(
+				math.clamp(bubbleStartPosition.X.Scale + delta.X / math.max(viewport.X, 1), 0.04, 0.96),
+				math.clamp(bubbleStartPosition.Y.Scale + delta.Y / math.max(viewport.Y, 1), 0.05, 0.95)
+			)
+			if currentSavedSize then savedSize = currentSavedSize end
+		end
+	end) end
+
+	if UserInputService then UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			SXState.clearHeaderDrag()
+			windowResizing = false
+			SXState.menuResizing = false
+			resizeInput = nil
+			resizeStart = nil
+			if bubbleDragging then
+				bubbleDragging = false
+				bubbleInput = nil
+				bubbleStart = nil
+				bubbleStartPosition = nil
+				if bubbleMoved then task.delay(0.18, function() bubbleMoved = false end) end
+			end
+		elseif input == SXState.headerDrag.touchInput then
+			SXState.clearHeaderDrag()
+		elseif input == resizeInput then
+			windowResizing = false
+			SXState.menuResizing = false
+			resizeInput = nil
+			resizeStart = nil
+		elseif input == bubbleInput then
+			bubbleDragging = false
+			bubbleInput = nil
+			bubbleStart = nil
+			bubbleStartPosition = nil
+			if bubbleMoved then task.delay(0.18, function() bubbleMoved = false end) end
+		end
+	end) end
+
+	if UserInputService then UserInputService.InputBegan:Connect(function(input, processed)
+		if UserInputService:GetFocusedTextBox() then return end
+		if input.KeyCode == Enum.KeyCode.Escape then
+			if SXState.chatSecOverlay and SXState.chatSecOverlay.Visible then
+				if type(closeChatSecScanner) == "function" then closeChatSecScanner() end
+				return
 			end
 		end
-	end
-	return false
-end
+		if processed then return end
+		if input.KeyCode == Enum.KeyCode.R then toggleWalkSpeed(); return end
+		if input.KeyCode == Enum.KeyCode.Q or input.KeyCode == Enum.KeyCode.RightControl then toggleMenu(); return end
+		if input.KeyCode == Enum.KeyCode.E then requestFlyToggle(); return end
+		if input.KeyCode == Enum.KeyCode.F then SXState.togglePlayerESP(); return end
+		if input.KeyCode == Enum.KeyCode.L then adjustFlySpeed(10); return end
+		if input.KeyCode == Enum.KeyCode.K then adjustFlySpeed(-10); return end
+	end) end
 
-UserInputService.InputChanged:Connect(function(i)
-	if alive and SXState.buildModeEnabled and i.UserInputType == Enum.UserInputType.MouseWheel then
-		SXState.freecamMoveSpeed = math.clamp(SXState.freecamMoveSpeed + i.Position.Z * 4, 8, 180)
-		updateBuilderStatus()
-	end
-end)
+	if UserInputService then UserInputService.InputChanged:Connect(function(i)
+		if alive and SXState.buildModeEnabled and i.UserInputType == Enum.UserInputType.MouseWheel then
+			SXState.freecamMoveSpeed = math.clamp(SXState.freecamMoveSpeed + i.Position.Z * 4, 8, 180)
+			updateBuilderStatus()
+		end
+	end) end
 
-UserInputService.InputEnded:Connect(function(i)
-	if i.UserInputType == Enum.UserInputType.MouseButton1 and SXState.buildModeEnabled and SXState.buildHandleDragging then
-		finishBuildHandleDrag()
-	elseif i.UserInputType == Enum.UserInputType.MouseButton2 then
-		SXState.freecamRightMouseDown = false
+	if UserInputService then UserInputService.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 and SXState.buildModeEnabled and SXState.buildHandleDragging then
+			finishBuildHandleDrag()
+		elseif i.UserInputType == Enum.UserInputType.MouseButton2 then
+			SXState.freecamRightMouseDown = false
+			if SXState.buildModeEnabled then
+				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+				UserInputService.MouseIconEnabled = true
+			end
+		end
+	end) end
+
+	if UserInputService then UserInputService.InputBegan:Connect(function(input, processed)
+		if input.UserInputType == Enum.UserInputType.MouseButton2 and SXState.buildModeEnabled then
+			SXState.freecamRightMouseDown = true
+			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+			UserInputService.MouseIconEnabled = false
+			return
+		end
+		if SXState.buildModeEnabled and input.UserInputType == Enum.UserInputType.MouseButton1 then
+			if SXState.card3DTilt and SXState.card3DTilt.isPointerInside and SXState.card3DTilt.isPointerInside(UserInputService:GetMouseLocation()) then
+				return
+			end
+			local ok, objects = pcall(function()
+				return CoreGuiContainer:GetGuiObjectsAtPosition(UserInputService:GetMouseLocation().X, UserInputService:GetMouseLocation().Y)
+			end)
+			if ok and type(objects) == "table" then
+				for _, object in ipairs(objects) do
+					if object and object:IsA("GuiObject") and object.Visible then
+						if (mainWindow and object:IsDescendantOf(mainWindow)) or (SXState.builderToolbar and object:IsDescendantOf(SXState.builderToolbar)) or object == floatingButton or object == reopenButton then
+							return
+						end
+						if object.Active or object:IsA("TextButton") or object:IsA("ImageButton") or object:IsA("TextBox") then
+							return
+						end
+					end
+				end
+			end
+			selectBuildPartFromMouse()
+			return
+		end
+		if UserInputService:GetFocusedTextBox() then return end
+		-- X is reserved for the active Remote Control emergency stop.
+		-- Do not also use it as a build-axis toggle during an active Call loop.
+		if SXState.remoteCallStopHotkeyActive and input.KeyCode == Enum.KeyCode.X then return end
 		if SXState.buildModeEnabled then
-			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-			UserInputService.MouseIconEnabled = true
+			if (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) and input.KeyCode == Enum.KeyCode.D then duplicateSelectedPart(); return
+			elseif (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) and input.KeyCode == Enum.KeyCode.Z then undoBuildAction(); return
+			elseif (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) and input.KeyCode == Enum.KeyCode.Y then redoBuildAction(); return
+			elseif input.KeyCode == Enum.KeyCode.T or input.KeyCode == Enum.KeyCode.Escape then SXState.toggleLocalBuilder(); return
+			elseif input.KeyCode == Enum.KeyCode.One then setBuildMode("MOVE"); return
+			elseif input.KeyCode == Enum.KeyCode.Two then setBuildMode("ROTATE"); return
+			elseif input.KeyCode == Enum.KeyCode.Three then setBuildMode("RESIZE"); return
+			elseif input.KeyCode == Enum.KeyCode.X or input.KeyCode == Enum.KeyCode.Y or input.KeyCode == Enum.KeyCode.Z then setBuildAxis(input.KeyCode.Name); return
+			elseif input.KeyCode == Enum.KeyCode.J or input.KeyCode == Enum.KeyCode.Left then transformSelectedPart(-1); return
+			elseif input.KeyCode == Enum.KeyCode.K or input.KeyCode == Enum.KeyCode.Right then transformSelectedPart(1); return
+			elseif input.KeyCode == Enum.KeyCode.Delete or input.KeyCode == Enum.KeyCode.Backspace then deleteSelectedPart(); return
+			elseif input.KeyCode == Enum.KeyCode.Equals or input.KeyCode == Enum.KeyCode.KeypadPlus then cycleBuildStep(); return end
+			return
 		end
-	end
-end)
-
-UserInputService.InputBegan:Connect(function(input, processed)
-	if input.UserInputType == Enum.UserInputType.MouseButton2 and SXState.buildModeEnabled then
-		SXState.freecamRightMouseDown = true
-		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
-		UserInputService.MouseIconEnabled = false
-		return
-	end
-	if SXState.buildModeEnabled and input.UserInputType == Enum.UserInputType.MouseButton1 then
-		local pos = UserInputService:GetMouseLocation()
-		if not pointerOverHub(pos.X, pos.Y) then selectBuildPartFromMouse() end
-		return
-	end
-	if UserInputService:GetFocusedTextBox() then return end
-	if SXState.buildModeEnabled then
-		local ctrl = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
-		if ctrl and input.KeyCode == Enum.KeyCode.D then duplicateSelectedPart(); return
-		elseif ctrl and input.KeyCode == Enum.KeyCode.Z then undoBuildAction(); return
-		elseif ctrl and input.KeyCode == Enum.KeyCode.Y then redoBuildAction(); return
-		elseif input.KeyCode == Enum.KeyCode.T or input.KeyCode == Enum.KeyCode.Escape then SXState.toggleLocalBuilder(); return
-		elseif input.KeyCode == Enum.KeyCode.One then setBuildMode("MOVE"); return
-		elseif input.KeyCode == Enum.KeyCode.Two then setBuildMode("ROTATE"); return
-		elseif input.KeyCode == Enum.KeyCode.Three then setBuildMode("RESIZE"); return
-		elseif input.KeyCode == Enum.KeyCode.X or input.KeyCode == Enum.KeyCode.Y or input.KeyCode == Enum.KeyCode.Z then setBuildAxis(input.KeyCode.Name); return
-		elseif input.KeyCode == Enum.KeyCode.J or input.KeyCode == Enum.KeyCode.Left then transformSelectedPart(-1); return
-		elseif input.KeyCode == Enum.KeyCode.K or input.KeyCode == Enum.KeyCode.Right then transformSelectedPart(1); return
-		elseif input.KeyCode == Enum.KeyCode.Delete or input.KeyCode == Enum.KeyCode.Backspace then deleteSelectedPart(); return
-		elseif input.KeyCode == Enum.KeyCode.Equals or input.KeyCode == Enum.KeyCode.KeypadPlus then cycleBuildStep(); return end
-		return
-	end
-	if not processed and input.KeyCode == Enum.KeyCode.T then
-		SXState.toggleLocalBuilder()
-	end
-end)
+		if not processed and input.KeyCode == Enum.KeyCode.T then
+			SXState.toggleLocalBuilder()
+		end
+	end) end
+end
 
 currentTab = "HOME"; updateNavSelection(); renderPage("HOME")
 
 -- ============================================================
--- STARTUP SEQUENCE: OBSIDIAN LOADING (ZOOM IN/OUT) + SFX
+-- ==================== [ALDY SECTOR X - PLAYER STATUS WIDGET] ====================
+-- Bottom-right player card: avatar, live ping/FPS, PlaceId and clipboard action.
+-- V11: 2D-only on the shared CoreGui SurfaceRoot; no Player Status Card3DTilt layer.
+-- Hosted on the existing CoreGui SurfaceRoot so it follows Sector X lifecycle.
 -- ============================================================
-task.spawn(function()
-	playOneShotSFX(LOADING_CYBER_SFX, 0.5)
-	playTween(loadingZoom, 0.24, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+local playerStatusPanel = new("Frame", {
+    Name = "SX_PlayerStatusPanel",
+    AnchorPoint = Vector2.new(1, 1),
+    Position = UDim2.new(1, 340, 1, -18), -- start outside the right edge
+    Size = UDim2.fromOffset(318, 116),
+    BackgroundColor3 = COLORS.bg,
+    BackgroundTransparency = 1, -- Let the custom background image remain fully visible.
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Active = false,
+    Visible = false,
+    ZIndex = 780,
+}, SurfaceRoot)
+bindTheme(playerStatusPanel, "BackgroundColor3", "bg")
+corner(playerStatusPanel, 14)
 
-	local steps = {
-		{pct = 25, msg = "OBSIDIAN SYNC // CALIBRATING...", strike = true},
-		{pct = 55, msg = "LOADING SECTOR X MODULES...", strike = false},
-		{pct = 80, msg = "MOUNTING SHIMMER INTERFACE...", strike = true},
-		{pct = 100, msg = "SYSTEM ONLINE // READY", strike = true},
-	}
+local playerStatusStroke = new("UIStroke", {
+    Name = "SX_PlayerStatusStroke",
+    ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    Thickness = 1.15,
+    Transparency = 0.22,
+    Color = COLORS.border,
+}, playerStatusPanel)
+bindTheme(playerStatusStroke, "Color", "border")
+-- Reuse the status card border and animate it with the shared menu shimmer loop.
+sxEnsureAnimatedOuterStroke(playerStatusPanel, 1.65)
 
-	for _, step in ipairs(steps) do
-		if not alive then return end
-		cyberClockLabel.Text = os.date("%H:%M:%S")
-		loadCaption.Text = step.msg
-		playTween(loadFill, 0.24, {Size = UDim2.fromScale(step.pct / 100, 1)})
-		if step.strike then triggerLightningStrike() end
-		task.wait(0.30)
-	end
+local playerStatusImage = new("ImageLabel", {
+    Name = "SX_PlayerStatusBackgroundImage",
+    Position = UDim2.fromScale(0, 0),
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Image = SX_MENU_BG_CONFIG.DEFAULT_IMAGE,
+    ImageTransparency = 0.035, -- Show the user-selected background image clearly.
+    ScaleType = Enum.ScaleType.Crop,
+    Active = false,
+    ZIndex = 781,
+}, playerStatusPanel)
+corner(playerStatusImage, 14)
 
-	task.wait(0.16)
-	if loading and loading.Parent then
-		playTween(loadingZoom, 0.16, {Scale = 0.65}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-		playTween(loading, 0.18, {BackgroundTransparency = 1})
-		task.wait(0.18)
-		loading:Destroy()
-	end
-	if not alive then return end
+local playerStatusTint = new("Frame", {
+    Name = "SX_PlayerStatusTint",
+    Position = UDim2.fromScale(0, 0),
+    Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = COLORS.bg,
+    BackgroundTransparency = 0.82, -- Very light glass tint; no opaque black panel.
+    BorderSizePixel = 0,
+    Active = false,
+    ZIndex = 782,
+}, playerStatusPanel)
+corner(playerStatusTint, 14)
+bindTheme(playerStatusTint, "BackgroundColor3", "bg")
 
-	setMusicBarVisible(true)
-	loadMusicTrack(1, true)
+local playerStatusAccent = new("Frame", {
+    Name = "SX_PlayerStatusAccentLine",
+    Position = UDim2.fromOffset(14, 3),
+    Size = UDim2.new(1, -28, 0, 2),
+    BackgroundColor3 = COLORS.accent,
+    BackgroundTransparency = 0.18,
+    BorderSizePixel = 0,
+    Active = false,
+    ZIndex = 790,
+}, playerStatusPanel)
+corner(playerStatusAccent, 2)
+bindTheme(playerStatusAccent, "BackgroundColor3", "accent")
 
-	mainWindow.Visible = true
-	windowTransitioning = true
-	mainWindow.Position = savedPosition
-	mainWindow.Size = savedSize
-	if animationEnabled then
-		mainZoom.Scale = 0.65
-		mainWindow.GroupTransparency = 1
-		local startupTween = playTween(mainZoom, 0.24, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-		playTween(mainWindow, 0.22, {GroupTransparency = 0}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-		if startupTween then
-			startupTween.Completed:Connect(function() if alive then windowTransitioning = false end end)
-		else
-			windowTransitioning = false
-		end
-	else
-		mainZoom.Scale = 1
-		mainWindow.GroupTransparency = 0
-		windowTransitioning = false
-	end
-	notify("ALDYBEEE SECTOR X SIAP.", "success")
+local playerAvatarRing = new("Frame", {
+    Name = "SX_PlayerStatusAvatarRing",
+    Position = UDim2.fromOffset(12, 28),
+    Size = UDim2.fromOffset(60, 60),
+    BackgroundColor3 = COLORS.accent,
+    BorderSizePixel = 0,
+    Active = false,
+    ZIndex = 790,
+}, playerStatusPanel)
+corner(playerAvatarRing, 30)
+bindTheme(playerAvatarRing, "BackgroundColor3", "accent")
+
+local playerAvatarImage = new("ImageLabel", {
+    Name = "SX_PlayerStatusAvatar",
+    Position = UDim2.fromOffset(4, 4),
+    Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = COLORS.panel,
+    BackgroundTransparency = 0,
+    BorderSizePixel = 0,
+    Image = "",
+    ScaleType = Enum.ScaleType.Crop,
+    Active = false,
+    ZIndex = 791,
+}, playerAvatarRing)
+corner(playerAvatarImage, 28)
+bindTheme(playerAvatarImage, "BackgroundColor3", "panel")
+
+local playerAvatarFallback = new("TextLabel", {
+    Name = "SX_PlayerStatusAvatarFallback",
+    Position = UDim2.fromOffset(4, 4),
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    Text = string.upper(string.sub(LocalPlayer.DisplayName or LocalPlayer.Name or "P", 1, 1)),
+    TextColor3 = COLORS.text,
+    TextSize = 22,
+    Font = Enum.Font.GothamBlack,
+    Visible = true,
+    Active = false,
+    ZIndex = 792,
+}, playerAvatarRing)
+corner(playerAvatarFallback, 28)
+bindTheme(playerAvatarFallback, "TextColor3", "text")
+
+local playerStatusHeader = new("TextLabel", {
+    Name = "SX_PlayerStatusHeader",
+    Position = UDim2.fromOffset(84, 8),
+    Size = UDim2.new(1, -96, 0, 12),
+    BackgroundTransparency = 1,
+    Text = "PLAYER STATUS",
+    TextColor3 = COLORS.accent,
+    TextSize = 8,
+    Font = Enum.Font.GothamBlack,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Active = false,
+    ZIndex = 793,
+}, playerStatusPanel)
+bindTheme(playerStatusHeader, "TextColor3", "accent")
+
+local playerStatusName = new("TextLabel", {
+    Name = "SX_PlayerStatusDisplayName",
+    Position = UDim2.fromOffset(84, 20),
+    Size = UDim2.new(1, -96, 0, 19),
+    BackgroundTransparency = 1,
+    Text = LocalPlayer.DisplayName or LocalPlayer.Name,
+    TextColor3 = COLORS.text,
+    TextSize = 13,
+    Font = Enum.Font.GothamBlack,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    Active = false,
+    ZIndex = 793,
+}, playerStatusPanel)
+bindTheme(playerStatusName, "TextColor3", "text")
+
+local playerStatusUsername = new("TextLabel", {
+    Name = "SX_PlayerStatusUsername",
+    Position = UDim2.fromOffset(84, 38),
+    Size = UDim2.new(1, -96, 0, 12),
+    BackgroundTransparency = 1,
+    Text = "@" .. LocalPlayer.Name,
+    TextColor3 = COLORS.muted,
+    TextSize = 9,
+    Font = Enum.Font.GothamMedium,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    Active = false,
+    ZIndex = 793,
+}, playerStatusPanel)
+bindTheme(playerStatusUsername, "TextColor3", "muted")
+
+local function makeStatusMetric(name, initialText, xPosition)
+    local metric = new("Frame", {
+        Name = name .. "Container",
+        Position = UDim2.fromOffset(xPosition, 55),
+        Size = UDim2.fromOffset(104, 21),
+        BackgroundColor3 = COLORS.panel,
+        BackgroundTransparency = 0.58, -- Subtle translucent metric chips.
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = 793,
+    }, playerStatusPanel)
+    corner(metric, 6)
+    bindTheme(metric, "BackgroundColor3", "panel")
+    local label = new("TextLabel", {
+        Name = name .. "Value",
+        Position = UDim2.fromOffset(5, 0),
+        Size = UDim2.new(1, -10, 1, 0),
+        BackgroundTransparency = 1,
+        Text = initialText,
+        TextColor3 = COLORS.text,
+        TextSize = 9,
+        Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Center,
+        Active = false,
+        ZIndex = 794,
+    }, metric)
+    bindTheme(label, "TextColor3", "text")
+    return metric, label
+end
+
+local playerPingMetric, playerPingLabel = makeStatusMetric("Ping", "PING  -- ms", 84)
+local playerFpsMetric, playerFpsLabel = makeStatusMetric("FPS", "FPS  --", 194)
+
+local playerPlaceIdLabel = new("TextLabel", {
+    Name = "SX_PlayerStatusPlaceId",
+    Position = UDim2.fromOffset(84, 82),
+    Size = UDim2.new(1, -174, 0, 22),
+    BackgroundTransparency = 1,
+    Text = "PLACE ID  " .. tostring(game.PlaceId),
+    TextColor3 = COLORS.muted,
+    TextSize = 8,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    Active = false,
+    ZIndex = 793,
+}, playerStatusPanel)
+bindTheme(playerPlaceIdLabel, "TextColor3", "muted")
+
+local playerCopyIdButton = new("TextButton", {
+    Name = "SX_PlayerStatusCopyPlaceId",
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -10, 0, 80),
+    Size = UDim2.fromOffset(72, 24),
+    BackgroundColor3 = COLORS.buttonBase,
+    BackgroundTransparency = 0.08,
+    BorderSizePixel = 0,
+    AutoButtonColor = false,
+    Text = "COPY ID",
+    TextColor3 = COLORS.text,
+    TextSize = 8,
+    Font = Enum.Font.GothamBlack,
+    Active = true,
+    Selectable = false,
+    ZIndex = 795,
+}, playerStatusPanel)
+corner(playerCopyIdButton, 7)
+bindTheme(playerCopyIdButton, "BackgroundColor3", "buttonBase")
+bindTheme(playerCopyIdButton, "TextColor3", "text")
+
+-- Executor clipboard APIs are optional. The button therefore reveals a real
+-- TextBox containing PlaceId and selects all digits so the user can press Ctrl+C.
+local playerCopyIdTextBox = new("TextBox", {
+    Name = "SX_PlayerStatusPlaceIdSelection",
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -10, 0, 80),
+    Size = UDim2.fromOffset(72, 24),
+    BackgroundColor3 = COLORS.input,
+    BackgroundTransparency = 0.04,
+    BorderSizePixel = 0,
+    ClearTextOnFocus = false,
+    MultiLine = false,
+    Text = tostring(game.PlaceId),
+    TextColor3 = COLORS.text,
+    TextSize = 8,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Center,
+    TextYAlignment = Enum.TextYAlignment.Center,
+    TextEditable = true,
+    TextWrapped = false,
+    Active = true,
+    Selectable = true,
+    Visible = false,
+    ZIndex = 796,
+}, playerStatusPanel)
+corner(playerCopyIdTextBox, 7)
+bindTheme(playerCopyIdTextBox, "BackgroundColor3", "input")
+bindTheme(playerCopyIdTextBox, "TextColor3", "text")
+
+local function revealSelectablePlaceId()
+    if not playerCopyIdTextBox or not playerCopyIdTextBox.Parent then return end
+    local placeIdText = tostring(game.PlaceId)
+    playerCopyIdTextBox.Text = placeIdText
+    playerCopyIdButton.Visible = false
+    playerCopyIdTextBox.Visible = true
+    playerCopyIdTextBox:CaptureFocus()
+    task.defer(function()
+        if not playerCopyIdTextBox or not playerCopyIdTextBox.Parent then return end
+        pcall(function()
+            playerCopyIdTextBox.CursorPosition = #placeIdText + 1
+            playerCopyIdTextBox.SelectionStart = 1
+        end)
+    end)
+end
+
+bindClick(playerCopyIdButton, revealSelectablePlaceId)
+playerCopyIdTextBox.FocusLost:Connect(function()
+    if not playerCopyIdTextBox or not playerCopyIdTextBox.Parent then return end
+    playerCopyIdTextBox.Visible = false
+    playerCopyIdButton.Visible = true
 end)
 
+local playerStatusRunning = false
+local playerStatusFpsConnection = nil
+local playerStatusViewportConnection = nil
+local playerStatusFrames = 0
+local playerStatusFrameTime = 0
+local playerStatusTargetPosition = UDim2.new(1, -18, 1, -18)
+local playerStatusDesiredWidth = 318
+-- The red guide line in the reference image marks the new lower edge.
+local PLAYER_STATUS_CROP_HEIGHT = 118
+local playerStatusDesiredHeight = PLAYER_STATUS_CROP_HEIGHT
+local playerStatusMotionDriver = nil
+local playerStatusMotionConnection = nil
+local playerStatusMotionTween = nil
+local playerStatusMotionCompleted = nil
+
+-- Player Status intentionally stays on the existing Sector X SurfaceRoot.
+-- It does not create a separate Card3DTilt SurfaceGui/Adornee, so it cannot
+-- introduce another camera-facing input layer over DEX or other menus.
+local function setPlayerStatusScreenPosition(position)
+    if playerStatusPanel and playerStatusPanel.Parent then
+        playerStatusPanel.Position = position
+    end
+end
+
+local function setPlayerStatusScreenSize(size)
+    if playerStatusPanel and playerStatusPanel.Parent then
+        playerStatusPanel.Size = size
+    end
+end
+
+local function stopPlayerStatusMotion()
+    if playerStatusMotionTween then
+        pcall(function() playerStatusMotionTween:Cancel() end)
+        playerStatusMotionTween = nil
+    end
+    if playerStatusMotionCompleted then
+        pcall(function() playerStatusMotionCompleted:Disconnect() end)
+        playerStatusMotionCompleted = nil
+    end
+    if playerStatusMotionConnection then
+        pcall(function() playerStatusMotionConnection:Disconnect() end)
+        playerStatusMotionConnection = nil
+    end
+    if playerStatusMotionDriver then
+        pcall(function() playerStatusMotionDriver:Destroy() end)
+        playerStatusMotionDriver = nil
+    end
+end
+
+local function animatePlayerStatusScreenPosition(target, duration)
+    if not playerStatusPanel or not playerStatusPanel.Parent then return end
+    stopPlayerStatusMotion()
+
+    -- Animate the actual 2D Frame on the shared SurfaceRoot. This keeps the
+    -- slide-in effect while avoiding a dedicated Card3DTilt canvas for Player Status.
+    local tween = playTween(
+        playerStatusPanel,
+        duration or 0.68,
+        {Position = target},
+        Enum.EasingStyle.Quint,
+        Enum.EasingDirection.Out
+    )
+    playerStatusMotionTween = tween
+    if tween then
+        playerStatusMotionCompleted = tween.Completed:Connect(function(playbackState)
+            if playbackState == Enum.PlaybackState.Completed and playerStatusPanel and playerStatusPanel.Parent then
+                playerStatusPanel.Position = target
+            end
+            if playerStatusMotionCompleted then
+                pcall(function() playerStatusMotionCompleted:Disconnect() end)
+                playerStatusMotionCompleted = nil
+            end
+            playerStatusMotionTween = nil
+        end)
+    end
+end
+
+local function updatePlayerStatusLayout(animate)
+    if not playerStatusPanel or not playerStatusPanel.Parent then return end
+    local cameraNow = Workspace.CurrentCamera
+    local viewportNow = cameraNow and cameraNow.ViewportSize or Vector2.new(1280, 720)
+    local compact = viewportNow.X < 760 or viewportNow.Y < 500
+    local panelWidth = compact
+        and math.clamp(viewportNow.X * 0.58, 205, 258)
+        or math.clamp(viewportNow.X * 0.225, 266, 318)
+    -- Keep the card's visible bottom exactly at the requested crop line.
+    -- Compact viewports scale down, while desktop uses the 118px crop.
+    local panelHeight = compact and math.clamp(math.floor(viewportNow.Y * 0.25), 92, 100) or PLAYER_STATUS_CROP_HEIGHT
+    local avatarSize = compact and 52 or 60
+    local contentX = compact and 72 or 84
+    local contentRight = panelWidth - contentX - 10
+    local metricGap = 5
+    local metricWidth = math.max(58, (contentRight - metricGap) * 0.5)
+
+    playerStatusDesiredWidth = panelWidth
+    playerStatusDesiredHeight = panelHeight
+    -- Hard crop all visual layers at the same outer card boundary. This is also
+    -- reapplied after viewport changes so no background-image tail can extend
+    -- below the requested red guide line.
+    playerStatusPanel.ClipsDescendants = true
+    local exactPanelSize = UDim2.fromOffset(panelWidth, panelHeight)
+    setPlayerStatusScreenSize(exactPanelSize)
+    if playerStatusImage and playerStatusImage.Parent then
+        playerStatusImage.Position = UDim2.fromScale(0, 0)
+        playerStatusImage.Size = UDim2.fromScale(1, 1)
+        playerStatusImage.ClipsDescendants = true
+    end
+    if playerStatusTint and playerStatusTint.Parent then
+        playerStatusTint.Position = UDim2.fromScale(0, 0)
+        playerStatusTint.Size = UDim2.fromScale(1, 1)
+        playerStatusTint.ClipsDescendants = true
+    end
+    playerAvatarRing.Position = UDim2.fromOffset(12, math.floor((panelHeight - avatarSize) * 0.5))
+    playerAvatarRing.Size = UDim2.fromOffset(avatarSize, avatarSize)
+    local avatarInset = compact and 3 or 4
+    playerAvatarImage.Position = UDim2.fromOffset(avatarInset, avatarInset)
+    playerAvatarImage.Size = UDim2.new(1, -avatarInset * 2, 1, -avatarInset * 2)
+    playerAvatarFallback.Position = playerAvatarImage.Position
+    playerAvatarFallback.Size = playerAvatarImage.Size
+
+    playerStatusHeader.Position = UDim2.fromOffset(contentX, compact and 6 or 8)
+    playerStatusHeader.Size = UDim2.new(1, -contentX - 10, 0, 11)
+    playerStatusName.Position = UDim2.fromOffset(contentX, compact and 17 or 20)
+    playerStatusName.Size = UDim2.new(1, -contentX - 10, 0, compact and 17 or 19)
+    playerStatusName.TextSize = compact and 11 or 13
+    playerStatusUsername.Position = UDim2.fromOffset(contentX, compact and 33 or 38)
+    playerStatusUsername.Size = UDim2.new(1, -contentX - 10, 0, 11)
+
+    local metricY = compact and 47 or 55
+    playerPingMetric.Position = UDim2.fromOffset(contentX, metricY)
+    playerPingMetric.Size = UDim2.fromOffset(metricWidth, compact and 19 or 21)
+    playerFpsMetric.Position = UDim2.fromOffset(contentX + metricWidth + metricGap, metricY)
+    playerFpsMetric.Size = UDim2.fromOffset(metricWidth, compact and 19 or 21)
+    playerPingLabel.TextSize = compact and 8 or 9
+    playerFpsLabel.TextSize = compact and 8 or 9
+
+    local bottomY = compact and 73 or 82
+    local copyWidth = compact and 61 or 72
+    playerPlaceIdLabel.Position = UDim2.fromOffset(contentX, bottomY)
+    playerPlaceIdLabel.Size = UDim2.new(1, -(contentX + copyWidth + 18), 0, 20)
+    playerPlaceIdLabel.TextSize = compact and 7 or 8
+    playerCopyIdButton.Position = UDim2.new(1, -10, 0, bottomY - 1)
+    playerCopyIdButton.Size = UDim2.fromOffset(copyWidth, compact and 22 or 24)
+    if playerCopyIdTextBox and playerCopyIdTextBox.Parent then
+        playerCopyIdTextBox.Position = playerCopyIdButton.Position
+        playerCopyIdTextBox.Size = playerCopyIdButton.Size
+    end
+
+    playerStatusTargetPosition = UDim2.new(1, -16, 1, -16) -- bottom-right anchor remains unchanged
+    if playerStatusPanel.Visible then
+        if animate then
+            animatePlayerStatusScreenPosition(playerStatusTargetPosition, 0.28)
+        else
+            setPlayerStatusScreenPosition(playerStatusTargetPosition)
+        end
+    end
+end
+
+local function showPlayerStatusWidget()
+    if not alive or not playerStatusPanel or not playerStatusPanel.Parent then return end
+    updatePlayerStatusLayout(false)
+    if not playerStatusPanel.Visible then
+        local cameraNow = Workspace.CurrentCamera
+        local viewportNow = cameraNow and cameraNow.ViewportSize or Vector2.new(1280, 720)
+        local offscreenWidth = playerStatusDesiredWidth > 0 and playerStatusDesiredWidth or math.clamp(viewportNow.X * 0.22, 220, 318)
+        setPlayerStatusScreenPosition(UDim2.new(1, offscreenWidth + 28, 1, -16))
+        playerStatusPanel.Visible = true
+        animatePlayerStatusScreenPosition(playerStatusTargetPosition, playerStatusRunning and 0.34 or 0.68)
+    end
+    if playerStatusRunning then return end
+    playerStatusRunning = true
+
+    task.spawn(function()
+        local okThumb, thumbnail = pcall(function()
+            local image, _isReady = Players:GetUserThumbnailAsync(
+                LocalPlayer.UserId,
+                Enum.ThumbnailType.HeadShot,
+                Enum.ThumbnailSize.Size100x100
+            )
+            return image
+        end)
+        if okThumb and thumbnail and playerAvatarImage and playerAvatarImage.Parent then
+            playerAvatarImage.Image = thumbnail
+            playerAvatarFallback.Visible = false
+        end
+    end)
+
+    playerStatusFrames = 0
+    playerStatusFrameTime = 0
+    playerStatusFpsConnection = RunService.RenderStepped:Connect(function(dt)
+        if not playerStatusRunning or not playerStatusPanel or not playerStatusPanel.Parent then return end
+        playerStatusFrames += 1
+        playerStatusFrameTime += math.max(tonumber(dt) or 0, 0)
+        if playerStatusFrameTime >= 0.5 then
+            local fps = math.floor(playerStatusFrames / math.max(playerStatusFrameTime, 0.001) + 0.5)
+            playerFpsLabel.Text = "FPS  " .. tostring(fps)
+            playerStatusFrames = 0
+            playerStatusFrameTime = 0
+        end
+    end)
+
+    task.spawn(function()
+        while playerStatusRunning and alive and playerStatusPanel and playerStatusPanel.Parent do
+            local okPing, pingSeconds = pcall(function()
+                return LocalPlayer:GetNetworkPing()
+            end)
+            if okPing and type(pingSeconds) == "number" then
+                local pingMs = math.max(0, math.floor(pingSeconds * 1000 + 0.5))
+                playerPingLabel.Text = "PING  " .. tostring(pingMs) .. " ms"
+            else
+                playerPingLabel.Text = "PING  -- ms"
+            end
+            task.wait(1)
+        end
+    end)
+
+    local cameraForResize = Workspace.CurrentCamera
+    if cameraForResize then
+        playerStatusViewportConnection = cameraForResize:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            updatePlayerStatusLayout(true)
+        end)
+    end
+end
+
+local function hidePlayerStatusWidget()
+    if not playerStatusPanel or not playerStatusPanel.Parent then return end
+    stopPlayerStatusMotion()
+    playerStatusPanel.Visible = false
+    -- Keep its saved bottom-right layout so the next opening animates from
+    -- outside the same edge without changing size or position persistence.
+end
+
+setPlayerStatusMenuVisibility = function(visible)
+    if visible then
+        showPlayerStatusWidget()
+    else
+        hidePlayerStatusWidget()
+    end
+end
+
+SXState.playerStatusCleanup = function()
+    playerStatusRunning = false
+    stopPlayerStatusMotion()
+    -- Player Status has no dedicated Card3DTilt controller in this build.
+    -- Other Sector X Card3DTilt controllers are intentionally untouched.
+    if playerStatusFpsConnection then
+        pcall(function() playerStatusFpsConnection:Disconnect() end)
+        playerStatusFpsConnection = nil
+    end
+    if playerStatusViewportConnection then
+        pcall(function() playerStatusViewportConnection:Disconnect() end)
+        playerStatusViewportConnection = nil
+    end
+    if playerStatusPanel and playerStatusPanel.Parent then
+        pcall(function() playerStatusPanel:Destroy() end)
+    end
+end
+
+updatePlayerStatusLayout(false)
+
+-- Player Status intentionally has no Card3DTilt controller. It remains a
+-- lightweight 2D card on the existing CoreGui SurfaceRoot, preserving the
+-- animated slide-in, responsive layout, image, stroke shimmer and Copy ID button.
+-- ============================================================
+
+-- ============================================================
+-- ==================== [ALDY SECTOR X - STARTUP / LOADING / SFX] ====================
+-- MANUAL START -> PROGRESS + CONTINUOUS LIGHTNING -> IMAGE-BACKED CARD ORBIT -> ORBIT STOP -> MENU REVEAL -> SUCTION -> WELCOME BOSS + CONFETTI
+-- V4: shared RenderStepped orbit phase, SmoothStep acceleration/braking, synchronized rotation and subtle float.
+-- ============================================================
+loading:SetAttribute("SX_StartupStarted", false)
+
+-- Keep the clock alive while waiting for the user to press START.
+task.spawn(function()
+	while loading and loading.Parent and not loading:GetAttribute("SX_StartupStarted") do
+		if cyberClockLabel then cyberClockLabel.Text = os.date("%H:%M:%S") end
+		task.wait(1)
+	end
+end)
+
+bindClick(startButton, function()
+	if not alive or not loading or not loading.Parent or loading:GetAttribute("SX_StartupStarted") then return end
+	loading:SetAttribute("SX_StartupStarted", true)
+	startButton.Active = false
+	startButton.Text = "INITIALIZING..."
+	startButton.Visible = false
+	loadTrack.Visible = true
+	loadFill.Size = UDim2.fromScale(0, 1)
+
+	-- Lightning stays active for the entire cinematic sequence and stops only
+	-- after the final menu card has completed its suction tween.
+	local lightningSequenceActive = true
+	task.spawn(function()
+		while lightningSequenceActive and alive and loading and loading.Parent do
+			if type(triggerLightningStrike) == "function" then
+				triggerLightningStrike()
+			end
+			task.wait(math.random(105, 155) / 100)
+		end
+	end)
+
+	task.spawn(function()
+		if type(playOneShotSFX) == "function" then playOneShotSFX(LOADING_CYBER_SFX, 0.5) end
+		if loadingZoom and type(playTween) == "function" then
+			playTween(loadingZoom, 0.42, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		end
+
+		local steps = {
+			{pct = 14, msg = "POWERING SHIMMER CORE...", strike = true, duration = 0.42},
+			{pct = 36, msg = "LOADING SECTOR X MODULES...", strike = false, duration = 0.56},
+			{pct = 61, msg = "SYNCHRONIZING MENU CARDS...", strike = true, duration = 0.64},
+			{pct = 83, msg = "MOUNTING 3D INTERFACE...", strike = true, duration = 0.58},
+			{pct = 100, msg = "SYSTEM ONLINE // READY", strike = true, duration = 0.52},
+		}
+		for _, step in ipairs(steps) do
+			if not alive or not loading.Parent then return end
+			if cyberClockLabel then cyberClockLabel.Text = os.date("%H:%M:%S") end
+			loadCaption.Text = step.msg
+			local progressTween = TweenService:Create(loadFill, TweenInfo.new(step.duration, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.fromScale(step.pct / 100, 1)})
+			progressTween:Play()
+			progressTween.Completed:Wait()
+			task.wait(0.08)
+		end
+
+		-- 100% reached: dismiss the loading panel immediately. Keep the full-screen
+		-- host alive and transparent so the menu cards can continue their sequence.
+		loadCaption.Text = "SYSTEM ONLINE // DEPLOYING MODULES"
+		if loadingZoom then
+			playTween(loadingZoom, 0.24, {Scale = 0.78}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		end
+		playTween(loadingCard, 0.24, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		playTween(loadingBackgroundImage, 0.24, {ImageTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		playTween(loadingTint, 0.24, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		playTween(loadingSceneDimmer, 0.24, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		for _, child in ipairs(loadingCard:GetDescendants()) do
+			if child:IsA("TextLabel") or child:IsA("TextButton") then
+				playTween(child, 0.18, {TextTransparency = 1, BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			elseif child:IsA("Frame") then
+				playTween(child, 0.18, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			elseif child:IsA("UIStroke") then
+				playTween(child, 0.18, {Transparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			end
+		end
+		task.wait(0.26)
+		if loadingCard and loadingCard.Parent then
+			loadingCard.Visible = false
+			loadingCard:Destroy()
+		end
+		if loadingSceneDimmer and loadingSceneDimmer.Parent then
+			loadingSceneDimmer.BackgroundTransparency = 1
+			loadingSceneDimmer.Visible = false
+			loadingSceneDimmer:Destroy()
+		end
+		if not alive or not loading.Parent then return end
+
+		-- Build menu identity cards on the still-transparent loading host. The
+		-- loading panel is already gone; only the eight cards and lightning remain.
+		local cardSpecs = {
+			{title = "HOME", subtitle = "COMMAND CENTER", code = "01", menuKey = "SectorXMain"},
+			{title = "EXECUTION", subtitle = "SCRIPT INTERFACE", code = "02", menuKey = "SectorXMain"},
+			{title = "FPP COMBAT", subtitle = "TACTICAL MODULE", code = "03", menuKey = "AldyFPPCombat"},
+			{title = "SETTINGS", subtitle = "SYSTEM CONTROL", code = "04", menuKey = "SectorXMain"},
+			{title = "MUSIC", subtitle = "AUDIO ENGINE", code = "05", menuKey = "TopMusicOverlay"},
+			{title = "DEX EXPLORER", subtitle = "INSTANCE INSPECTOR", code = "06", menuKey = "Dex_Window"},
+			{title = "BUILD EDITOR", subtitle = "WORLD WORKSHOP", code = "07", menuKey = "AldyBuildingEditor"},
+			{title = "UTILITIES", subtitle = "AUXILIARY TOOLS", code = "08", menuKey = "UtilityPanel"},
+		}
+		local cardCount = #cardSpecs
+		local cardSize = isSmall and UDim2.fromScale(0.205, 0.115) or UDim2.fromScale(0.145, 0.105)
+		local cards = {}
+		-- Apply the same rounded mask to every full-size visual layer on an orbit card.
+		-- The image tint sits above the background image; rounding only the outer Frame
+		-- and image leaves the tint's square corners visible, which made the cards look
+		-- rectangular despite the existing UICorner instances.
+		local startupCardCornerRadius = isSmall and 12 or 15
+		local function applyStartupCardCorner(guiObject)
+			if not guiObject or not guiObject:IsA("GuiObject") then return nil end
+			guiObject.ClipsDescendants = true
+			local rounding = guiObject:FindFirstChild("SX_StartupRoundedCorner")
+			if rounding and not rounding:IsA("UICorner") then
+				rounding:Destroy()
+				rounding = nil
+			end
+			if not rounding then
+				rounding = Instance.new("UICorner")
+				rounding.Name = "SX_StartupRoundedCorner"
+				rounding.Parent = guiObject
+			end
+			rounding.CornerRadius = UDim.new(0, startupCardCornerRadius)
+			return rounding
+		end
+		local orbitRadiusX = isSmall and 0.285 or 0.315
+		local orbitRadiusY = isSmall and 0.265 or 0.285
+		local function orbitPosition(slot)
+			local angle = ((slot - 1) / cardCount) * math.pi * 2 - math.pi * 0.5
+			return UDim2.fromScale(0.5 + math.cos(angle) * orbitRadiusX, 0.5 + math.sin(angle) * orbitRadiusY)
+		end
+		local entryPositions = {
+			UDim2.fromScale(-0.19, -0.12), UDim2.fromScale(0.50, -0.18),
+			UDim2.fromScale(1.18, -0.12), UDim2.fromScale(1.20, 0.50),
+			UDim2.fromScale(1.18, 1.14), UDim2.fromScale(0.50, 1.18),
+			UDim2.fromScale(-0.18, 1.14), UDim2.fromScale(-0.20, 0.50),
+		}
+		for index, spec in ipairs(cardSpecs) do
+			local card = new("Frame", {
+				Name = "SX_StartupMenuCard_" .. spec.code,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = entryPositions[index],
+				Size = cardSize,
+				BackgroundColor3 = Color3.fromRGB(43, 45, 50),
+				BackgroundTransparency = 0.13,
+				BorderSizePixel = 0,
+				Rotation = (index % 2 == 0) and 28 or -28,
+				ClipsDescendants = true,
+				ZIndex = 208,
+			}, loading)
+			applyStartupCardCorner(card)
+			local cardImage = new("ImageLabel", {
+				Name = "SX_StartupCardBackgroundImage",
+				Size = UDim2.fromScale(1, 1),
+				Position = UDim2.fromScale(0, 0),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				Image = getMenuBgImage and getMenuBgImage(spec.menuKey) or SX_MENU_BG_CONFIG.DEFAULT_IMAGE,
+				ImageTransparency = 0.06,
+				ImageColor3 = Color3.fromRGB(218, 220, 224),
+				ScaleType = SX_MENU_BG_CONFIG.IMAGE_SCALE_TYPE or Enum.ScaleType.Crop,
+				Active = false,
+				Selectable = false,
+				ClipsDescendants = true,
+				ZIndex = 209,
+			}, card)
+			applyStartupCardCorner(cardImage)
+			local cardTint = new("Frame", {
+				Name = "SX_StartupCardImageTint",
+				Size = UDim2.fromScale(1, 1),
+				Position = UDim2.fromScale(0, 0),
+				BackgroundColor3 = Color3.fromRGB(14, 15, 18),
+				BackgroundTransparency = 0.42,
+				BorderSizePixel = 0,
+				ClipsDescendants = true,
+				ZIndex = 210,
+			}, card)
+			applyStartupCardCorner(cardTint)
+			-- Startup cards use a neutral chrome palette: no blue outline, accent
+			-- rail, or cyan code text that could leave a colored trace at the center.
+			new("TextLabel", {Name = "CardCode", Position = UDim2.new(0, 12, 0, 8), Size = UDim2.new(1, -20, 0, 14), BackgroundTransparency = 1, Text = "SX // " .. spec.code, TextColor3 = Color3.fromRGB(190, 193, 199), TextSize = 8, Font = Enum.Font.Code, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 212}, card)
+			new("TextLabel", {Name = "CardTitle", Position = UDim2.new(0, 12, 0, 25), Size = UDim2.new(1, -18, 0, 21), BackgroundTransparency = 1, Text = spec.title, TextColor3 = Color3.fromRGB(250, 252, 255), TextSize = isSmall and 9 or 11, Font = Enum.Font.GothamBlack, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 212}, card)
+			new("TextLabel", {Name = "CardSubtitle", Position = UDim2.new(0, 12, 0, 47), Size = UDim2.new(1, -18, 0, 13), BackgroundTransparency = 1, Text = spec.subtitle, TextColor3 = Color3.fromRGB(195, 197, 202), TextSize = 7, Font = Enum.Font.Code, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 212}, card)
+						cards[index] = card
+		end
+
+		-- Cards enter from eight different directions and settle into the orbit.
+		for index, card in ipairs(cards) do
+			task.delay((index - 1) * 0.075, function()
+				if card and card.Parent and loading.Parent then
+					playTween(card, 0.82, {Position = orbitPosition(index), Rotation = (index % 2 == 0) and 12 or -12}, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+				end
+			end)
+		end
+		task.wait(1.48)
+		if not alive or not loading.Parent then return end
+
+		-- ULTRA-SMOOTH ORBIT: drive all cards from one shared phase instead of
+		-- starting a new Tween every 0.40s. Repeated tween hand-offs can create tiny
+		-- velocity discontinuities; a single RenderStepped phase keeps position and
+		-- rotation mathematically continuous and synchronized across every card.
+		-- SmoothStep eases the group into motion and gently brakes it to a full stop.
+		local orbitDuration = 5.4
+		local orbitElapsed = 0
+		local orbitBaseRotation = {}
+		for index, card in ipairs(cards) do
+			orbitBaseRotation[index] = card and card.Rotation or 0
+		end
+
+		while orbitElapsed < orbitDuration do
+			local dt = RunService.RenderStepped:Wait()
+			if not alive or not loading or not loading.Parent then return end
+			orbitElapsed = math.min(orbitElapsed + math.max(dt, 0), orbitDuration)
+
+			local progress = math.clamp(orbitElapsed / orbitDuration, 0, 1)
+			local easedProgress = progress * progress * (3 - 2 * progress)
+			local orbitPhase = math.pi * 2 * easedProgress
+			local floatEnvelope = math.sin(math.pi * progress)
+
+			for index, card in ipairs(cards) do
+				if card and card.Parent then
+					local baseAngle = ((index - 1) / cardCount) * math.pi * 2 - math.pi * 0.5
+					local angle = baseAngle + orbitPhase
+					-- Very subtle independent float prevents the cards from looking rigid,
+					-- while keeping the shared orbit path perfectly synchronized.
+					local floatOffset = math.sin(orbitPhase * 2 + index * 0.55) * 0.006 * floatEnvelope
+					card.Position = UDim2.fromScale(
+						0.5 + math.cos(angle) * orbitRadiusX,
+						0.5 + math.sin(angle) * orbitRadiusY + floatOffset
+					)
+					card.Rotation = orbitBaseRotation[index] + math.deg(orbitPhase)
+				end
+			end
+		end
+
+		-- Snap only to the mathematically identical start pose to eliminate tiny
+		-- floating-point residue before the reveal. No visible reposition occurs.
+		for index, card in ipairs(cards) do
+			if card and card.Parent then
+				card.Position = orbitPosition(index)
+				card.Rotation = orbitBaseRotation[index]
+			end
+		end
+		if not alive or not loading.Parent then return end
+
+		-- Orbit STOPPED: cards stay parked around the center. Only now reveal
+		-- the Sector X menu, then wait for the reveal tween to finish before suction.
+		local menuRevealed = false
+		if mainWindow then
+			mainWindow.Visible = true
+			windowTransitioning = true
+			if SXState.card3DTilt then
+				SXState.card3DTilt.setPosition(savedPosition)
+				SXState.card3DTilt.setSize(savedSize, false)
+			else
+				if savedPosition then mainWindow.Position = savedPosition end
+				if savedSize then mainWindow.Size = savedSize end
+			end
+			if mainZoom then
+				mainZoom.Scale = 0.20
+				local revealTween = playTween(mainZoom, 0.62, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+				if revealTween and revealTween.Completed then
+					revealTween.Completed:Wait()
+				else
+					task.wait(0.62)
+				end
+			else
+				windowTransitioning = false
+				task.wait(0.62)
+			end
+			windowTransitioning = false
+			menuRevealed = true
+		else
+			menuRevealed = true
+		end
+		if not alive or not loading.Parent then return end
+		-- Tiny hold makes the fully revealed main menu readable before it pulls
+		-- the stationary orbit cards inward.
+		task.wait(0.22)
+
+		-- After the orbit has fully stopped and the main menu reveal has completed,
+		-- pull the parked cards into the menu center with a smooth spiral/collapse.
+		for index, card in ipairs(cards) do
+			if card and card.Parent then
+				-- Fade all nested visuals, not only the text and outer card frame.
+				-- This includes background images, accent strips, strokes and labels.
+				for _, child in ipairs(card:GetDescendants()) do
+					if child:IsA("UIStroke") then
+						playTween(child, 0.46, {Transparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+					elseif child:IsA("ImageLabel") or child:IsA("ImageButton") then
+						playTween(child, 0.46, {ImageTransparency = 1, BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+					elseif child:IsA("TextLabel") or child:IsA("TextButton") then
+						playTween(child, 0.46, {TextTransparency = 1, TextStrokeTransparency = 1, BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+					elseif child:IsA("GuiObject") then
+						playTween(child, 0.46, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+					end
+				end
+				task.delay((index - 1) * 0.035, function()
+					if card and card.Parent then
+						playTween(card, 0.62, {Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0, 0), Rotation = card.Rotation + 1080, BackgroundTransparency = 1}, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+					end
+				end)
+			end
+		end
+		task.wait(0.62 + (cardCount - 1) * 0.035 + 0.16)
+
+		-- All cards have completed suction. Hard-hide nested GUI objects and destroy
+		-- each card so no image/stroke child can remain as a blue center artifact.
+		for index, card in ipairs(cards) do
+			if card then
+				pcall(function()
+					if card.Parent then
+						card.Visible = false
+						for _, child in ipairs(card:GetDescendants()) do
+							if child:IsA("UIStroke") then
+								child.Enabled = false
+							elseif child:IsA("GuiObject") then
+								child.Visible = false
+							end
+						end
+						card:Destroy()
+					end
+				end)
+				cards[index] = nil
+			end
+		end
+		-- Final sweep removes any orphaned startup-card visual if a tween was
+		-- interrupted. The Sector X menu lives on its own root and is untouched.
+		if loading and loading.Parent then
+			for _, descendant in ipairs(loading:GetDescendants()) do
+				if descendant.Name:match("^SX_StartupMenuCard_") or descendant.Name == "SX_StartupCardBackgroundImage" or descendant.Name == "SX_StartupCardImageTint" or descendant.Name == "Accent" then
+					pcall(function() descendant:Destroy() end)
+				end
+			end
+		end
+
+		-- Stop lightning and destroy every full-screen lightning visual. Cancel
+		-- any in-flight flash tween first so it cannot repaint the menu afterward.
+		lightningSequenceActive = false
+		if lightningFlashTween then
+			pcall(function() lightningFlashTween:Cancel() end)
+			lightningFlashTween = nil
+		end
+		if lightningFlash and lightningFlash.Parent then
+			lightningFlash.BackgroundTransparency = 1
+			lightningFlash.Visible = false
+			lightningFlash:Destroy()
+		end
+		if lightningLayer and lightningLayer.Parent then
+			for _, bolt in ipairs(lightningLayer:GetChildren()) do
+				pcall(function() bolt:Destroy() end)
+			end
+			lightningLayer:Destroy()
+		end
+		if not alive or not loading or not loading.Parent then return end
+
+		-- WELCOME BOSS celebration appears above the now-visible Sector X menu.
+		-- The text spins like a top, eases to a complete stop, then releases confetti.
+		(function()
+			local menuTopY = math.clamp(savedPosition.Y.Scale - (savedSize.Y.Scale * 0.5) - 0.055, 0.045, 0.30)
+			local welcome = new("TextLabel", {
+				Name = "SX_WelcomeBossCelebration",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(savedPosition.X.Scale, menuTopY),
+				Size = UDim2.new(0.72, 0, 0, isSmall and 38 or 54),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				Text = "WELCOME BOSS",
+				TextColor3 = Color3.fromRGB(240, 247, 255),
+				TextTransparency = 1,
+				TextStrokeColor3 = Color3.fromRGB(40, 115, 175),
+				TextStrokeTransparency = 1,
+				TextSize = isSmall and 21 or 31,
+				Font = Enum.Font.GothamBlack,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				TextYAlignment = Enum.TextYAlignment.Center,
+				Rotation = -1080,
+				ZIndex = 226,
+			}, loading)
+			local welcomeScale = new("UIScale", {Name = "WelcomeBossScale", Scale = 0.20}, welcome)
+			local welcomeGradient = new("UIGradient", {
+				Rotation = 0,
+				Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, Color3.fromRGB(150, 218, 255)),
+					ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+					ColorSequenceKeypoint.new(1, Color3.fromRGB(165, 190, 255)),
+				}),
+			}, welcome)
+			local spinTween = playTween(welcome, 1.55, {Rotation = 0, TextTransparency = 0, TextStrokeTransparency = 1}, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+			playTween(welcomeScale, 1.35, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			if spinTween and spinTween.Completed then spinTween.Completed:Wait() else task.wait(1.55) end
+			if not alive or not loading.Parent or not welcome.Parent then return end
+
+			-- Confetti starts only after WELCOME BOSS has stopped spinning.
+			-- Play the requested one-shot sound exactly when the confetti burst begins.
+			playOneShotSFX("rbxassetid://136331472612972", 0.75)
+			local confettiColors = {
+				Color3.fromRGB(110, 210, 255), Color3.fromRGB(255, 215, 120),
+				Color3.fromRGB(255, 130, 165), Color3.fromRGB(155, 245, 190),
+				Color3.fromRGB(205, 170, 255), Color3.fromRGB(245, 250, 255),
+			}
+			for confettiIndex = 1, 34 do
+				local angle = (confettiIndex / 34) * math.pi * 2 + (math.random() * 0.28)
+				local distanceX = math.cos(angle) * (110 + math.random(30, 210))
+				local distanceY = math.sin(angle) * (55 + math.random(25, 120)) - math.random(15, 75)
+				local piece = new("Frame", {
+					Name = "SX_WelcomeConfetti",
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromScale(savedPosition.X.Scale, menuTopY),
+					Size = UDim2.fromOffset(math.random(5, 9), math.random(8, 14)),
+					BackgroundColor3 = confettiColors[math.random(1, #confettiColors)],
+					BackgroundTransparency = 0.05,
+					BorderSizePixel = 0,
+					Rotation = math.random(-35, 35),
+					ZIndex = 227,
+				}, loading)
+				playTween(piece, 0.95 + math.random() * 0.45, {
+					Position = UDim2.new(savedPosition.X.Scale, distanceX, menuTopY, distanceY),
+					Rotation = piece.Rotation + math.random(300, 760),
+					BackgroundTransparency = 0.18,
+				}, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+				task.delay(0.78, function()
+					if piece and piece.Parent then
+						playTween(piece, 0.62, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+						task.delay(0.66, function() if piece and piece.Parent then piece:Destroy() end end)
+					end
+				end)
+			end
+
+			task.wait(1.75)
+			playTween(welcome, 0.72, {TextTransparency = 1, TextStrokeTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			playTween(welcomeScale, 0.72, {Scale = 0.82}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			task.wait(0.76)
+			if welcome and welcome.Parent then welcome:Destroy() end
+		end)()
+
+		if loading and loading.Parent then loading:Destroy() end
+		if not alive then return end
+
+		-- Safety fallback: reveal the main menu if its mid-orbit reveal could not run.
+		if not menuRevealed and mainWindow then
+			mainWindow.Visible = true
+			windowTransitioning = true
+			if SXState.card3DTilt then
+				SXState.card3DTilt.setPosition(savedPosition)
+				SXState.card3DTilt.setSize(savedSize, false)
+			elseif savedPosition and savedSize then
+				mainWindow.Position, mainWindow.Size = savedPosition, savedSize
+			end
+			if mainZoom then
+				mainZoom.Scale = 0.24
+				local fallbackReveal = playTween(mainZoom, 0.54, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+				if fallbackReveal and fallbackReveal.Completed then fallbackReveal.Completed:Connect(function() if alive then windowTransitioning = false end end) else windowTransitioning = false end
+			else
+				windowTransitioning = false
+			end
+		end
+		if type(SXState.setMusicBarVisible) == "function" then SXState.setMusicBarVisible(true) end
+		if type(SXState.loadMusicTrack) == "function" then SXState.loadMusicTrack(1, true) end
+		if mainWindow and mainWindow.Visible and not windowHidden and not minimized then
+			showPlayerStatusWidget()
+		else
+			hidePlayerStatusWidget()
+		end
+		if type(notify) == "function" then notify("ALDYBEEE SECTOR X SIAP.", "success") end
+	end)
+end)
+
+end)() -- End isolated bootstrap scope.
