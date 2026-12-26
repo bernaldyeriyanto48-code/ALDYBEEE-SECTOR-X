@@ -1956,6 +1956,11 @@ local function runPanicCleanup()
 
 	SXState.PanicTriggered = true
 
+        -- Stop Skeleton Sky saat Sector X dihentikan.
+    if type(SXState.setSkeletonSkyEnabled) == "function" then
+        pcall(SXState.setSkeletonSkyEnabled, false, true)
+    end
+
 	for i = #securityConnections, 1, -1 do
 		local conn = securityConnections[i]
 
@@ -5297,6 +5302,120 @@ return search]==]
 						end
 					end
 				end
+
+                -- ==================== SERVER VIEW (ServerScriptService / ServerStorage) ====================
+				-- ServerScriptService dan ServerStorage tidak pernah direplikasi ke client,
+				-- jadi node service-nya selalu kosong dan panahnya tidak muncul. Objek
+				-- aslinya tetap ada di memori dengan Parent == nil. Kita tempel sebagai
+				-- child virtual supaya bisa dibuka, di-search, di-decompile dan di-save.
+				Explorer.ServerViewLimit = 2500
+
+				local function isOwnUi(obj)
+					if obj:IsA("SurfaceGui") or obj:IsA("Camera") then return true end
+					local n = obj.Name
+					return string.find(n, "ALDYBEEE", 1, true) ~= nil
+						or string.find(n, "SX_", 1, true) ~= nil
+				end
+
+				local function dropVirtualChildren(par)
+					for i = #par, 1, -1 do
+						local n = par[i]
+						if n.Virtual then
+							local function drop(node)
+								for j = 1, #node do drop(node[j]) end
+								nodes[node.Obj] = nil
+							end
+							drop(n)
+							table.remove(par, i)
+						end
+					end
+				end
+
+				local function attachVirtual(par, obj)
+					if nodes[obj] then return end
+					local node = {Obj = obj, Parent = par, Virtual = true}
+					nodes[obj] = node
+					par[#par+1] = node
+				end
+
+				local function attachVirtualTree(par, root)
+					attachVirtual(par, root)
+					local rootNode = nodes[root]
+					if not rootNode then return end
+					local descs = getDescendants(root)
+					for i = 1, #descs do
+						local obj = descs[i]
+						local parNode = nodes[ffa(obj, "Instance")]
+						if parNode and not nodes[obj] then
+							local node = {Obj = obj, Parent = parNode, Virtual = true}
+							nodes[obj] = node
+							parNode[#parNode+1] = node
+						end
+					end
+				end
+
+				Explorer.BuildServerView = function()
+					local sssNode = nodes[game.ServerScriptService]
+					local ssNode = nodes[game.ServerStorage]
+					if not sssNode or not ssNode then return end
+
+					dropVirtualChildren(sssNode)
+					dropVirtualChildren(ssNode)
+
+					local budget, count = Explorer.ServerViewLimit, 0
+
+					-- 1) Script server: semua script yang Parent-nya nil.
+					if env.getscripts then
+						local ok, scripts = pcall(env.getscripts)
+						if ok and scripts then
+							for i = 1, #scripts do
+								local scr = scripts[i]
+								if typeof(scr) == "Instance" and scr.Parent == nil then
+									attachVirtualTree(sssNode, scr)
+									count += 1
+									if count >= budget then break end
+								end
+							end
+						end
+					end
+
+					-- 2) Instance yatim non-script: di sinilah isi ServerStorage nyangkut.
+					if env.getnilinstances then
+						local ok, nils = pcall(env.getnilinstances)
+						if ok and nils then
+							for i = 1, #nils do
+								local obj = nils[i]
+								if typeof(obj) == "Instance" and obj.Parent == nil
+									and not obj:IsA("LuaSourceContainer") and not isOwnUi(obj) then
+									attachVirtualTree(ssNode, obj)
+									count += 1
+									if count >= budget then break end
+								end
+							end
+						end
+					end
+
+					if not Explorer.ServerViewInit then
+						Explorer.ServerViewInit = true
+						expanded[sssNode] = true
+						expanded[ssNode] = true
+					end
+
+					Explorer.Update()
+					Explorer.Refresh()
+				end
+
+				task.defer(function()
+					pcall(Explorer.BuildServerView)
+					task.spawn(function()
+						while true do
+							task.wait(6)
+							if not nodes[game] then return end
+							pcall(Explorer.BuildServerView)
+						end
+					end)
+				end)
+				-- ======================================================================================
 
 				return Explorer
 			end
@@ -33558,85 +33677,203 @@ bindClick(floatingButton, function() if not bubbleMoved and minimized then task.
 bindClick(reopenButton, function() setWindowVisible(true) end)
 
 local NAV = {
-	{name = "HOME", label = "Home", title = "HOME"},
-	{name = "EXE", label = "Exe", title = "EXECUTION"},
-	{name = "FPP", label = "Fpp", title = "FPP COMBAT"},
-	{name = "SETTINGS", label = "Set", title = "SETTINGS"},
+    {name = "HOME", label = "", title = "HOME", image = "rbxthumb://type=Asset&id=170940874&w=420&h=420"},
+    {name = "EXE", label = "", title = "EXECUTION", image = "rbxthumb://type=Asset&id=10885640695&w=420&h=420"},
+    {name = "FPP", label = "", title = "FPP COMBAT", image = "rbxthumb://type=Asset&id=7992557371&w=420&h=420"},
+    {name = "SERVER", label = "", title = "SERVER SIDE", image = "rbxthumb://type=Asset&id=107474136823899&w=420&h=420"},
+    {name = "SETTINGS", label = "", title = "SETTINGS", image = "rbxthumb://type=Asset&id=7059346386&w=420&h=420"},
 }
 
-local navButtons = {}
-local function updateNavSelection()
-	for name, button in pairs(navButtons) do
-		local selected = name == currentTab
-		button.BackgroundColor3 = selected and COLORS.buttonActive or COLORS.panel
-		button.TextColor3 = selected and COLORS.accent or COLORS.text
-	end
+-- ============================================================
+-- NAVIGATION BUTTONS - SINGLE INSTANCE FIX
+-- ============================================================
+
+-- Bersihkan tombol NAV lama agar tidak muncul dua kali.
+for _, child in ipairs(sidebar:GetChildren()) do
+    if child:IsA("GuiButton")
+        and string.match(child.Name, "^Nav_") then
+        child:Destroy()
+    end
 end
 
-for index, item in ipairs(NAV) do
-	local button = new("TextButton", {
-		Name = "Nav_" .. item.name,
-		Size = UDim2.new(1, -12, 0, 28),
-		BackgroundColor3 = COLORS.panel,
-		BackgroundTransparency = 0.04,
-		Text = item.label,
-		TextColor3 = palette.text,
-		TextTransparency = 0,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		TextYAlignment = Enum.TextYAlignment.Center,
-		Visible = true,
-		Active = true,
-		TextSize = 10,
-		Font = Enum.Font.GothamBold,
-		AutoButtonColor = false,
-		BorderSizePixel = 0,
-		LayoutOrder = index,
-		ZIndex = 12,
-	}, sidebar)
-	corner(button, 8)
-	bindClick(button, function() currentTab = item.name; updateNavSelection(); renderPage(item.name) end)
-	navButtons[item.name] = button
+local navButtons = {}
+
+local function updateNavSelection()
+    for name, button in pairs(navButtons) do
+        local selected = name == currentTab
+
+        button.BackgroundColor3 = selected
+            and COLORS.buttonActive
+            or COLORS.panel
+
+        if button:IsA("TextButton") then
+            button.TextColor3 = selected
+                and COLORS.accent
+                or COLORS.text
+        elseif button:IsA("ImageButton") then
+            button.ImageColor3 = Color3.new(1, 1, 1)
+        end
+    end
 end
+
+-- Buat tepat satu tombol untuk setiap item NAV.
+for index, item in ipairs(NAV) do
+
+    local button
+
+    if item.image and item.image ~= "" then
+
+        button = new("ImageButton", {
+            Name = "Nav_" .. item.name,
+            Size = UDim2.new(1, -12, 0, 28),
+            BackgroundColor3 = COLORS.panel,
+            BackgroundTransparency = 0.04,
+            BorderSizePixel = 0,
+
+            Image = item.image,
+            ImageColor3 = Color3.new(1, 1, 1),
+            ImageTransparency = 0,
+            ScaleType = Enum.ScaleType.Fit,
+
+            AutoButtonColor = false,
+            Active = true,
+            Selectable = false,
+            LayoutOrder = index,
+            ZIndex = 12,
+        }, sidebar)
+
+    else
+
+        button = new("TextButton", {
+            Name = "Nav_" .. item.name,
+            Size = UDim2.new(1, -12, 0, 28),
+            BackgroundColor3 = COLORS.panel,
+            BackgroundTransparency = 0.04,
+            BorderSizePixel = 0,
+
+            Text = item.label or item.name,
+            TextColor3 = palette.text,
+            TextSize = 10,
+            Font = Enum.Font.GothamBold,
+
+            AutoButtonColor = false,
+            Active = true,
+            Selectable = false,
+            LayoutOrder = index,
+            ZIndex = 12,
+        }, sidebar)
+
+    end
+
+    corner(button, 8)
+
+    -- Tab action
+    bindClick(button, function()
+        currentTab = item.name
+
+        updateNavSelection()
+
+        renderPage(item.name)
+    end)
+
+    navButtons[item.name] = button
+end
+
+-- Sinkronkan tab aktif saat pertama kali dibuka.
+updateNavSelection()
+
+-- ============================================================
+-- MAIN PAGE CARD CREATOR
+-- ============================================================
 
 local function makeCard(entry, order)
-	local card = new("Frame", {
-		Name = "Card_" .. tostring(order),
-		Size = UDim2.new(1, 0, 0, 48),
-		BackgroundColor3 = COLORS.card,
-		BackgroundTransparency = COLORS.cardTrans,
-		BorderSizePixel = 0,
-		LayoutOrder = order,
-		Active = true,
-		ClipsDescendants = true,
-		ZIndex = 7,
-	}, contentScroll)
-	corner(card, 9)
+    local card = new("Frame", {
+        Name = "Card_" .. tostring(order),
+        Size = UDim2.new(1, 0, 0, 48),
+        BackgroundColor3 = COLORS.card,
+        BackgroundTransparency = COLORS.cardTrans,
+        BorderSizePixel = 0,
+        LayoutOrder = order,
+        Active = true,
+        ClipsDescendants = true,
+        ZIndex = 7,
+    }, contentScroll)
 
-	local title = textLabel(card, entry.title, UDim2.new(0, 8, 0, 6), UDim2.new(1, -74, 0, 16), 10, "text", Enum.Font.GothamBold)
-	title.TextWrapped = false; title.TextTruncate = Enum.TextTruncate.AtEnd; title.ZIndex = 8
+    corner(card, 9)
 
-	local desc = textLabel(card, entry.description, UDim2.new(0, 8, 0, 23), UDim2.new(1, -74, 0, 22), 9, "muted", Enum.Font.GothamMedium)
-	desc.TextWrapped = true; desc.TextTruncate = Enum.TextTruncate.AtEnd; desc.TextYAlignment = Enum.TextYAlignment.Top; desc.ZIndex = 8
+    -- CARD TITLE
+    local title = textLabel(
+        card,
+        entry.title,
+        UDim2.new(0, 8, 0, 6),
+        UDim2.new(1, -74, 0, 16),
+        10,
+        "text",
+        Enum.Font.GothamBold
+    )
 
-	local action = new("TextButton", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -6, 0.5, 0),
-		Size = UDim2.fromOffset(58, 26),
-		BackgroundColor3 = COLORS.buttonBase,
-		Text = entry.buttonText or "OPEN",
-		TextColor3 = palette.accent,
-		TextSize = 9,
-		Font = Enum.Font.GothamBold,
-		AutoButtonColor = false,
-		BorderSizePixel = 0,
-		ZIndex = 9,
-	}, card)
-	corner(action, 7)
+    title.TextWrapped = false
+    title.TextTruncate = Enum.TextTruncate.AtEnd
+    title.ZIndex = 8
 
-	card.MouseEnter:Connect(function() if animationEnabled then playTween(card, 0.12, {BackgroundColor3 = COLORS.cardHover}) end end)
-	card.MouseLeave:Connect(function() if animationEnabled then playTween(card, 0.14, {BackgroundColor3 = COLORS.card}) end end)
-	bindClick(action, function() if entry.callback then entry.callback(action, card) end end)
-	return card
+    -- CARD DESCRIPTION
+    local desc = textLabel(
+        card,
+        entry.description,
+        UDim2.new(0, 8, 0, 23),
+        UDim2.new(1, -74, 0, 22),
+        9,
+        "muted",
+        Enum.Font.GothamMedium
+    )
+
+    desc.TextWrapped = true
+    desc.TextTruncate = Enum.TextTruncate.AtEnd
+    desc.TextYAlignment = Enum.TextYAlignment.Top
+    desc.ZIndex = 8
+
+    -- CARD ACTION BUTTON
+    local action = new("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -6, 0.5, 0),
+        Size = UDim2.fromOffset(58, 26),
+        BackgroundColor3 = COLORS.buttonBase,
+        Text = entry.buttonText or "OPEN",
+        TextColor3 = palette.accent,
+        TextSize = 9,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false,
+        BorderSizePixel = 0,
+        ZIndex = 9,
+    }, card)
+
+    corner(action, 7)
+
+    -- CARD HOVER EFFECT
+    card.MouseEnter:Connect(function()
+        if animationEnabled then
+            playTween(card, 0.12, {
+                BackgroundColor3 = COLORS.cardHover
+            })
+        end
+    end)
+
+    card.MouseLeave:Connect(function()
+        if animationEnabled then
+            playTween(card, 0.14, {
+                BackgroundColor3 = COLORS.card
+            })
+        end
+    end)
+
+    -- CARD ACTION
+    bindClick(action, function()
+        if entry.callback then
+            entry.callback(action, card)
+        end
+    end)
+
+    return card
 end
 
 -- ============================================================
@@ -34572,6 +34809,2351 @@ do
 end
 end)()
 
+--==============================================================
+-- [SXU] ADDON CORE :: BACKDOOR + SERVER CORE
+-- Tempel di dalam bootstrap scope, SEBELUM _G.ALDYBEEE_SECTOR_X_PageEntries
+--==============================================================
+if SXState.sxuLoaded and type(SXState.sxuShutdown) == "function" then
+	pcall(SXState.sxuShutdown)
+end
+SXState.sxuLoaded = true
+SXState.sxuConns = {}
+
+local sxuTrack = function(conn)
+	table.insert(SXState.sxuConns, conn)
+	return conn
+end
+
+-- ==================== [SXU-1] ANTI-CHEAT BYPASS REMOVED ====================
+-- Executor metatable hooks, anti-kick blocking, anti-cheat remote filtering,
+-- stealth-speed spoofing, anti-cheat movement loops, watchdog and auto-arm removed.
+
+-- ==================== [SXU-2] BACKDOOR CORE ====================
+SXState.bd = SXState.bd or { remote = nil, ok = false, ours = false, kind = "-", conns = {}, results = {} }
+local BD = SXState.bd
+
+local SXU_PROBE = [==[
+local m = Instance.new("Folder")
+m.Name = "SXU_PROBE"
+m.Parent = workspace
+return "SXU_OK"
+]==]
+
+local SXU_SERVER_CODE = [==[
+-- SECTOR X :: SERVER BACKDOOR (ServerScriptService, sekali pasang)
+local SS = game:GetService("ServerScriptService")
+pcall(function() SS.LoadStringEnabled = true end)
+
+local RS = game:GetService("ReplicatedStorage")
+local PS = game:GetService("Players")
+local LG = game:GetService("Lighting")
+
+local RE = RS:FindFirstChild("SectorX_Backdoor")
+if not RE then
+	RE = Instance.new("RemoteEvent")
+	RE.Name = "SectorX_Backdoor"
+	RE.Parent = RS
+end
+
+if RE:FindFirstChild("SXU_Installed") then return end
+local flag = Instance.new("Folder")
+flag.Name = "SXU_Installed"
+flag.Parent = RE
+
+local function reply(plr, msg)
+	RE:FireClient(plr, tostring(msg))
+end
+
+local function ack(token)
+	local old = RS:FindFirstChild(token)
+	if old then old:Destroy() end
+	local f = Instance.new("Folder")
+	f.Name = token
+	f.Parent = RS
+end
+
+local CMDS = {}
+
+CMDS.god = function()
+	local n = 0
+	for _, p in ipairs(PS:GetPlayers()) do
+		local c = p.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if h then
+			h.MaxHealth = 9e9
+			h.Health = 9e9
+			n += 1
+		end
+	end
+	return "GOD ALL: " .. n
+end
+
+CMDS.kill = function()
+	local n = 0
+	for _, p in ipairs(PS:GetPlayers()) do
+		local c = p.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if h then
+			h.MaxHealth = math.huge
+			h.Health = math.huge
+			pcall(function() h:TakeDamage(math.huge) end)
+			h.Health = 0
+			n += 1
+		end
+	end
+	return "KILL ALL: " .. n
+end
+
+CMDS.respawn = function()
+	local n = 0
+	for _, p in ipairs(PS:GetPlayers()) do
+		local ok = pcall(function() p:LoadCharacter() end)
+		if not ok then
+			local c = p.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if h then h.Health = 0 end
+		end
+		n += 1
+	end
+	return "RESPAWN ALL: " .. n
+end
+
+CMDS.sesp = function()
+	for _, p in ipairs(PS:GetPlayers()) do
+		local c = p.Character
+		if c and not c:FindFirstChild("SXU_HL") then
+			local hl = Instance.new("Highlight")
+			hl.Name = "SXU_HL"
+			hl.FillColor = Color3.fromRGB(220, 238, 255)
+			hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+			hl.FillTransparency = 0.72
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.Adornee = c
+			hl.Parent = c
+		end
+	end
+	return "SERVER ESP ON"
+end
+
+CMDS.unesp = function()
+	for _, p in ipairs(PS:GetPlayers()) do
+		local c = p.Character
+		local hl = c and c:FindFirstChild("SXU_HL")
+		if hl then hl:Destroy() end
+	end
+	return "SERVER ESP OFF"
+end
+
+CMDS.time = function(v)
+	LG.ClockTime = math.clamp(tonumber(v) or 14, 0, 24)
+	return "TIME " .. tostring(LG.ClockTime)
+end
+
+CMDS.fps = function()
+	pcall(function() setfpscap(240) end)
+	return "FPS 240"
+end
+
+RE.OnServerEvent:Connect(function(plr, payload)
+	if type(payload) ~= "string" then return end
+
+	if payload:sub(1, 5) == "PING:" then
+		ack(payload:sub(6))
+		return
+	end
+
+	if payload == "SXU_PROBE" then
+		local m = Instance.new("Folder")
+		m.Name = "SXU_PROBE"
+		m.Parent = workspace
+		return
+	end
+
+	local cmd, arg = payload:match("^(%w+):(.*)$")
+	if cmd and CMDS[cmd] then
+		local ok, res = pcall(CMDS[cmd], arg)
+		reply(plr, ok and tostring(res) or ("ERR: " .. tostring(res)))
+		return
+	end
+
+	if CMDS[payload] then
+		local ok, res = pcall(CMDS[payload])
+		reply(plr, ok and tostring(res) or ("ERR: " .. tostring(res)))
+		return
+	end
+
+	if type(loadstring) ~= "function" then
+		reply(plr, "NO_LOADSTRING")
+		return
+	end
+
+	local fn, err = loadstring(payload)
+	if not fn then
+		reply(plr, "LOAD_FAIL: " .. tostring(err))
+		return
+	end
+	local ok, res = pcall(fn, plr)
+	reply(plr, ok and tostring(res) or ("ERR: " .. tostring(res)))
+end)
+]==]
+
+local SXU_HINT = {
+	"exec", "execute", "executor", "script", "run", "code", "lua",
+	"admin", "cmd", "command", "console", "dev", "debug", "eval",
+	"build", "place", "studio", "loadstring", "loader",
+	"anticheat", "detect", "remote", "server", "api", "request",
+}
+
+local function sxuScore(inst)
+	local s = 0
+	local n = string.lower(inst.Name)
+	for i, h in ipairs(SXU_HINT) do
+		if string.find(n, h, 1, true) then s += (#SXU_HINT - i + 1) end
+	end
+	local p = inst.Parent
+	if p then
+		local pn = string.lower(p.Name)
+		for _, h in ipairs(SXU_HINT) do
+			if string.find(pn, h, 1, true) then s += 2 end
+		end
+		if p == ReplicatedStorage then s += 6 end
+	end
+	if inst:IsA("RemoteFunction") then s += 3 end
+	if #inst.Name <= 3 then s -= 4 end
+	return s
+end
+
+local SXU_WORD = {
+	"exec", "execute", "executor", "script", "run", "code", "lua", "eval",
+	"admin", "cmd", "command", "console", "dev", "debug", "devconsole",
+	"build", "place", "studio", "loadstring", "loader", "load",
+	"anticheat", "detect", "remote", "server", "api", "request", "bridge",
+	"tool", "give", "spawn", "teleport", "tp",
+}
+
+local function sxuScore(inst)
+	local s = 0
+	local n = string.lower(inst.Name)
+	for i, w in ipairs(SXU_WORD) do
+		if string.find(n, w, 1, true) then s += (#SXU_WORD - i + 1) end
+	end
+	local p = inst.Parent
+	if p then
+		local pn = string.lower(p.Name)
+		for _, w in ipairs(SXU_WORD) do
+			if string.find(pn, w, 1, true) then s += 2 end
+		end
+		if p == ReplicatedStorage then s += 8 end
+		if p == LocalPlayer or p == LocalPlayer:FindFirstChildOfClass("PlayerGui") then s -= 5 end
+	end
+	if inst:IsA("RemoteFunction") then s += 4 end
+	if #inst.Name <= 3 then s -= 5 end
+	if inst.Name == "SectorX_Backdoor" then s += 40 end
+	if inst.Name == "SectorX_Backdoor_Local" then s -= 20 end
+	return s
+end
+
+BD.scan = function(deep)
+	local found, seen = {}, {}
+	local function add(inst)
+		if not inst or seen[inst] or not inst.Parent then return end
+		seen[inst] = true
+		table.insert(found, inst)
+	end
+
+	local roots = { ReplicatedStorage, Workspace, ReplicatedFirst, Lighting, SoundService, StarterGui, StarterPack }
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then table.insert(roots, pg) end
+	if deep then
+		for _, svc in ipairs({ "TextChatService", "Teams", "Chat", "JointsService", "StarterPlayer", "TestService" }) do
+			local ok, s = pcall(function() return game:GetService(svc) end)
+			if ok and s then table.insert(roots, s) end
+		end
+	end
+
+	for _, root in ipairs(roots) do
+		local ok, desc = pcall(function() return root:GetDescendants() end)
+		if ok and desc then
+			for _, d in ipairs(desc) do
+				if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then add(d) end
+			end
+		end
+	end
+
+	local okTag, tagged = pcall(function() return game:GetService("CollectionService"):GetTagged("Remote") end)
+	if okTag and tagged then
+		for _, d in ipairs(tagged) do
+			if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then add(d) end
+		end
+	end
+
+	local scored = {}
+	for _, inst in ipairs(found) do
+		table.insert(scored, { inst = inst, score = sxuScore(inst) })
+	end
+	table.sort(scored, function(a, b) return a.score > b.score end)
+	local out = {}
+	for _, s in ipairs(scored) do table.insert(out, s.inst) end
+	return out
+end
+
+local function sxuPing(remote)
+	if not remote or not remote.Parent then return false end
+	local token = "SXU_PING_" .. tostring(math.random(100000, 999999))
+	local old = ReplicatedStorage:FindFirstChild(token)
+	if old then old:Destroy() end
+	if remote:IsA("RemoteFunction") then
+		local ok = pcall(function() return remote:InvokeServer("PING:" .. token) end)
+		if not ok then return false end
+		local marker = ReplicatedStorage:FindFirstChild(token)
+		if marker then marker:Destroy() end
+		return true
+	end
+	pcall(function() remote:FireServer("PING:" .. token) end)
+	for _ = 1, 25 do
+		local marker = ReplicatedStorage:FindFirstChild(token)
+		if marker then
+			marker:Destroy()
+			return true
+		end
+		task.wait(0.1)
+	end
+	return false
+end
+
+local function sxuProbe(remote)
+	if remote.Name == "SectorX_Backdoor" then return sxuPing(remote) end
+	local old = Workspace:FindFirstChild("SXU_PROBE")
+	if old then old:Destroy() end
+	if remote:IsA("RemoteFunction") then
+		pcall(function() remote:InvokeServer(SXU_PROBE) end)
+	else
+		pcall(function() remote:FireServer(SXU_PROBE) end)
+	end
+	for _ = 1, 16 do
+		if Workspace:FindFirstChild("SXU_PROBE") then return true end
+		task.wait(0.1)
+	end
+	return false
+end
+
+BD.bind = function(remote)
+	if not remote:IsA("RemoteEvent") then return end
+	table.insert(BD.conns, remote.OnClientEvent:Connect(function(msg)
+		if type(msg) ~= "string" then return end
+		table.insert(BD.results, msg)
+        if msg == "NO_LOADSTRING" then
+			notify("SERVER AKTIF TAPI loadstring MATI — PAKAI TOMBOL GOD/KILL/RESPAWN.", "error")
+		end
+		if #BD.results > 60 then table.remove(BD.results, 1) end
+		notify("SERVER: " .. msg:sub(1, 46), "success")
+	end))
+end
+
+local function sxuNewToken()
+	return "SXU_T" .. tostring(math.random(100000, 999999)) .. "_" .. tostring(math.random(10, 99))
+end
+
+local function sxuMarker(token)
+	return "local f = Instance.new('Folder') f.Name = '" .. token .. "' f.Parent = workspace"
+end
+
+local SXU_SHAPES = {
+	function(c) return c end,
+	function(c) return c, "SXU" end,
+	function(c) return c, LocalPlayer end,
+	function(c) return "execute", c end,
+	function(c) return "run", c end,
+	function(c) return "exec:" .. c end,
+	function(c) return { c } end,
+}
+
+local function sxuHit(token, wait)
+	for _ = 1, math.max(4, wait) do
+		local hit = Workspace:FindFirstChild(token)
+		if hit then hit:Destroy() return true end
+		task.wait(0.08)
+	end
+	return false
+end
+
+local function sxuTry(remote, tries)
+	for i = 1, tries do
+		local token = sxuNewToken()
+		local args = { SXU_SHAPES[i](sxuMarker(token)) }
+		if remote:IsA("RemoteFunction") then
+			local done = false
+			task.spawn(function()
+				pcall(function() remote:InvokeServer(table.unpack(args)) end)
+				done = true
+			end)
+			local t = 0
+			while not done and t < 10 do
+				if Workspace:FindFirstChild(token) then break end
+				task.wait(0.08)
+			end
+		else
+			pcall(function() remote:FireServer(table.unpack(args)) end)
+		end
+		if sxuHit(token, 8) then return true end
+	end
+	return false
+end
+
+SXState.sxuInjecting = false
+
+SXState.sxuList = function()
+	local list = SXState.sxuCandidates or {}
+	if #list == 0 then
+		table.insert(BD.results, "! daftar kosong — klik INJECT dulu")
+		return
+	end
+	for i, r in ipairs(list) do
+		if i > 20 then break end
+		table.insert(BD.results, string.format("[%d] %s (%s)", i, r.Name, r:IsA("RemoteFunction") and "RF" or "RE"))
+	end
+	table.insert(BD.results, "> ketik: test N")
+end
+
+SXState.sxuTest = function(n)
+	n = tonumber(n)
+	local r = n and (SXState.sxuCandidates or {})[n]
+	if not r or not r.Parent then
+		table.insert(BD.results, "! kandidat " .. tostring(n) .. " tidak ada")
+		return
+	end
+	table.insert(BD.results, "> test " .. n .. " " .. r.Name)
+	if sxuTry(r, #SXU_SHAPES) and sxuTry(r, 1) then
+		BD.remote, BD.ok, BD.kind = r, true, r.ClassName
+		BD.bind(r)
+		table.insert(BD.results, "OK: " .. r.Name)
+		notify("REMOTE JALAN: " .. r.Name, "success")
+	else
+		table.insert(BD.results, "X: " .. r.Name .. " tidak menjalankan kode")
+	end
+end
+
+SXState.sxuInject = function(silent)
+	if SXState.sxuInjecting then
+		SXState.sxuInjecting = false
+		table.insert(BD.results, "! inject dihentikan")
+		return false
+	end
+
+	SXState.sxuInjecting = true
+	local list = BD.scan(true)
+	SXState.sxuCandidates = list
+	local total = math.min(#list, 90)
+
+	table.insert(BD.results, "> sisir " .. total .. " remote (dari " .. #list .. ")")
+	if not silent then notify("SISIR " .. total .. " REMOTE...", "success") end
+
+	local found = 0
+	for i = 1, total do
+		if not SXState.sxuInjecting then break end
+		local r = list[i]
+		if r and r.Parent and r.Name ~= "SectorX_Backdoor_Local" then
+			local tries = (i <= 20) and 7 or (i <= 55 and 2 or 1)
+			if sxuTry(r, tries) then
+				if sxuTry(r, 1) then
+					BD.remote, BD.ok, BD.kind = r, true, r.ClassName
+					BD.bind(r)
+					table.insert(BD.results, "OK: " .. r.Name .. " (" .. r.ClassName .. ")")
+					notify("REMOTE JALAN: " .. r.Name, "success")
+					SXState.sxuInjecting = false
+					return true
+				else
+					table.insert(BD.results, "? " .. r.Name .. " balas sekali, tidak stabil")
+					found += 1
+				end
+			end
+		end
+		if i % 8 == 0 then
+			table.insert(BD.results, "..." .. i .. "/" .. total)
+			if #BD.results > 60 then table.remove(BD.results, 1) end
+		end
+		task.wait(0.04)
+	end
+
+	SXState.sxuInjecting = false
+	if found > 0 then
+		table.insert(BD.results, "! ada " .. found .. " kandidat lemah — ketik list lalu test N")
+		return false
+	end
+	table.insert(BD.results, "! tidak ada remote eksekusi di map ini")
+	notify("TIDAK ADA REMOTE EKSEKUSI.", "error")
+	return false
+end
+
+SXState.bdAttach = function(silent)
+	if BD.ok and BD.remote and BD.remote.Parent then
+		if not silent then notify("BACKDOOR SUDAH TERPASANG.", "success") end
+		return true
+	end
+	return SXState.sxuInject(silent)
+end
+
+-- ==================== [SXU-2a] INSTALLER DELIVERY (ANTI CLIPBOARD GAGAL) ====================
+SXState.sxuInstallerPath = "SectorX_Server_Installer.lua"
+SXState.sxuInstallerPane = nil
+SXState.sxuInstallerBox = nil
+
+local function sxuGlobal(name)
+	local v = rawget(_G, name)
+	if v ~= nil then return v end
+	local ok, e = pcall(getfenv)
+	if ok and type(e) == "table" then return e[name] end
+	return nil
+end
+
+local function sxuClip(text)
+	for _, name in ipairs({ "setclipboard", "toclipboard", "set_clipboard" }) do
+		local fn = sxuGlobal(name)
+		if type(fn) == "function" then
+			if pcall(fn, text) then
+				for _, gname in ipairs({ "getclipboard", "fromclipboard", "get_clipboard" }) do
+					local g = sxuGlobal(gname)
+					if type(g) == "function" then
+						local okRead, val = pcall(g)
+						if okRead and val == text then return true, "clipboard terverifikasi" end
+					end
+				end
+				return true, "clipboard terkirim tanpa verifikasi"
+			end
+		end
+	end
+	if type(copyText) == "function" and pcall(copyText, text) then
+		return true, "lewat copyText internal"
+	end
+	return false, "executor tidak punya clipboard"
+end
+
+local function sxuSaveInstaller(text)
+	local write = sxuGlobal("writefile")
+	if type(write) ~= "function" then return false, "executor tidak punya writefile", nil end
+	local path = SXState.sxuInstallerPath
+	if not pcall(write, path, text) then return false, "writefile gagal", nil end
+	local full = path
+	local ws = sxuGlobal("getworkspace")
+	if type(ws) == "function" then
+		local okWs, dir = pcall(ws)
+		if okWs and type(dir) == "string" and #dir > 0 then full = dir .. "/" .. path end
+	end
+	return true, "file dibuat", full
+end
+
+local function sxuPrintInstaller(text)
+	local ok = pcall(function()
+		print("===== SECTOR X SERVER INSTALLER (COPY DARI SINI) =====")
+		print(text)
+		print("===== END SECTOR X INSTALLER =====")
+	end)
+	return ok, ok and "dicetak ke console" or "print gagal"
+end
+
+SXState.sxuShowInstaller = function()
+	local box = SXState.sxuInstallerBox
+	local pane = SXState.sxuInstallerPane
+	local mainInput = SXState.sxuInputBox
+
+	if box and box.Parent and pane and pane.Parent then
+		if box.Text == "" then box.Text = SXU_SERVER_CODE end
+		pane.Visible = true
+	end
+
+	if mainInput and mainInput.Parent then
+		mainInput.Text = SXU_SERVER_CODE
+		task.defer(function()
+			pcall(function()
+				mainInput:CaptureFocus()
+				mainInput.CursorPosition = #mainInput.Text + 1
+			end)
+		end)
+	end
+	return true
+end
+
+SXState.sxuDeliverInstaller = function()
+	local code = SXU_SERVER_CODE
+	local clipOk, clipMsg = sxuClip(code)
+	local fileOk, fileMsg, filePath = sxuSaveInstaller(code)
+	local printOk, printMsg = sxuPrintInstaller(code)
+
+	table.insert(BD.results, string.format(
+		"INSTALLER: clipboard=%s file=%s console=%s",
+		clipOk and "OK" or "GAGAL", fileOk and "OK" or "GAGAL", printOk and "OK" or "GAGAL"
+	))
+	if #BD.results > 60 then table.remove(BD.results, 1) end
+
+	if clipOk then
+		notify("INSTALLER DISALIN — JALANKAN DI EXECUTOR MODE SERVER.", "success")
+	elseif fileOk then
+		notify("CLIPBOARD GAGAL — FILE DIBUAT: " .. tostring(filePath), "success")
+	elseif printOk then
+		notify("CLIPBOARD GAGAL — INSTALLER DICETAK DI CONSOLE.", "success")
+	else
+		notify("SEMUA JALUR GAGAL — BUKA PANEL INSTALLER, BLOK MANUAL.", "error")
+	end
+	return clipOk or fileOk or printOk
+end
+
+SXState.bdInstall = function()
+	local ex = ReplicatedStorage:FindFirstChild("SectorX_Backdoor")
+	if ex and sxuProbe(ex) then
+		BD.remote, BD.ok, BD.kind = ex, true, ex.ClassName
+		BD.bind(ex)
+		notify("REMOTE SUDAH JALAN — TERSAMBUNG.", "success")
+		return true
+	end
+
+	local ph = ReplicatedStorage:FindFirstChild("SectorX_Backdoor_Local")
+	if not ph then
+		ph = Instance.new("RemoteEvent")
+		ph.Name = "SectorX_Backdoor_Local"
+		ph.Parent = ReplicatedStorage
+	end
+
+	BD.ok = false
+	pcall(SXState.sxuShowInstaller)
+	SXState.sxuDeliverInstaller()
+	if SXState.sxuInstallerPane then SXState.sxuInstallerPane.Visible = false end
+	table.insert(BD.results, "> installer dicoba 12s, lalu sisir remote map")
+
+	local deadline = os.clock() + 12
+	while os.clock() < deadline do
+		task.wait(0.5)
+		if SXState.sxuAuto and SXState.sxuAuto.cancel then return false end
+		local real = ReplicatedStorage:FindFirstChild("SectorX_Backdoor")
+		if real and real ~= ph and sxuProbe(real) then
+			BD.remote, BD.ok, BD.kind = real, true, real.ClassName
+			BD.bind(real)
+			if ph and ph.Parent then ph:Destroy() end
+			notify("SERVER BACKDOOR AKTIF.", "success")
+			return true
+		end
+	end
+
+	if SXState.sxuAuto and SXState.sxuAuto.cancel then return false end
+
+	if SXState.bdAttach(true) then
+		table.insert(BD.results, "! installer mati, tapi remote map jalan — tombol server hidup")
+		if ph and ph.Parent then ph:Destroy() end
+		return true
+	end
+
+	notify("INSTALLER & REMOTE MAP GAGAL.", "error")
+	table.insert(BD.results, "! executor client-only: installer tidak bisa nyambung ke server")
+	return false
+end
+
+BD.run = function(code)
+	if not BD.ok or not BD.remote or not BD.remote.Parent then
+		notify("BACKDOOR BELUM TERPASANG.", "error")
+		return false
+	end
+	local ok = pcall(function()
+		if BD.remote:IsA("RemoteFunction") then
+			local res = BD.remote:InvokeServer(code)
+			if type(res) == "string" then
+				table.insert(BD.results, res)
+				if #BD.results > 60 then table.remove(BD.results, 1) end
+			end
+		else
+			BD.remote:FireServer(code)
+		end
+	end)
+	if not ok then notify("KIRIM GAGAL.", "error") end
+	return ok
+end
+
+-- ==================== [SXU-2b] AUTO SETUP SATU TOMBOL ====================
+SXState.sxuAuto = SXState.sxuAuto or { running = false, stage = 0, ready = false, cancel = false, fails = 0 }
+local AU = SXState.sxuAuto
+
+local function sxuRefresh()
+	task.defer(function()
+		pcall(function()
+			if alive and (currentTab == "EXE" or currentTab == "SERVER") then renderPage(currentTab) end
+		end)
+	end)
+end
+
+SXState.sxuAutoStatus = function()
+	if AU.ready then return "SIAP • AC AKTIF • SERVER SIDE AKTIF" end
+	if AU.running then
+		if AU.stage >= 2 then return "MENUNGGU SERVER CODE DITEMPEL (ServerScriptService)" end
+		return "PROSES " .. tostring(AU.stage) .. "/3..."
+	end
+	if AU.fails > 0 then return "GAGAL " .. tostring(AU.fails) .. "x • KLIK COBA LAGI" end
+	return "BELUM • KLIK AUTO SETUP"
+end
+
+SXState.sxuAutoCancel = function()
+	if not AU.running then return end
+	AU.cancel = true
+	notify("AUTO SETUP DIBATALKAN.", "success")
+	sxuRefresh()
+end
+
+SXState.sxuAutoSetup = function(silent)
+	if AU.running then return false end
+	if AU.ready and BD.ok and BD.remote and BD.remote.Parent then
+		if not silent then notify("SEMUA SUDAH SIAP — TINGGAL MAIN.", "success") end
+		return true
+	end
+
+	AU.running = true
+	AU.cancel = false
+	AU.stage = 1
+	sxuRefresh()
+	if not silent then notify("AUTO SETUP DIMULAI...", "success") end
+
+	-- [1] cari backdoor yang sudah ada
+	local attached = false
+	if BD.ok and BD.remote and BD.remote.Parent then
+		attached = true
+	else
+		attached = SXState.bdAttach(true)
+	end
+
+-- [2] belum ada -> bikin remote + salin server installer, tunggu server jawab
+	if not attached and not AU.cancel then
+		AU.stage = 2
+		sxuRefresh()
+		local ok = false
+		pcall(function() ok = SXState.bdInstall() end)
+		attached = ok and true or false
+	end
+
+	if AU.cancel then
+		AU.running = false
+		AU.stage = 0
+		sxuRefresh()
+		return false
+	end
+
+	if not attached then
+		AU.running = false
+		AU.stage = 0
+		AU.fails += 1
+		sxuRefresh()
+		notify("AUTO SETUP GAGAL — COBA LAGI ATAU PAKAI INSTALL MANUAL.", "error")
+		return false
+	end
+
+	-- [3] finalize setup state
+	AU.stage = 3
+	sxuRefresh()
+	AU.ready = true
+	AU.running = false
+	AU.stage = 0
+	AU.fails = 0
+	sxuRefresh()
+	notify("SIAP TOTAL — TINGGAL MAIN.", "success")
+	if not silent then task.delay(1, function() pcall(SXState.sxuOpenConsole) end) end
+	return true
+end
+
+-- Jaga status: kalau remote hilang (respawn / rejoin), sambung lagi
+sxuTrack(task.spawn(function()
+	while alive do
+		task.wait(6)
+		if AU.ready and alive and not (BD.remote and BD.remote.Parent) then
+			AU.ready = false
+			sxuRefresh()
+			pcall(function() SXState.bdAttach(true) end)
+			AU.ready = (BD.ok and BD.remote and BD.remote.Parent) and true or false
+			sxuRefresh()
+		end
+	end
+end))
+
+BD.verify = function(remote)
+	remote = remote or BD.remote
+	if not remote or not remote.Parent then
+		BD.ok = false
+		return false
+	end
+	if not sxuProbe(remote) then
+		BD.ok = false
+		return false
+	end
+	BD.ok = true
+	BD.kind = remote.ClassName
+	return true
+end
+
+SXState.sxuRun = function(code)
+	code = tostring(code or "")
+	local isInstaller = string.find(code, "SectorX_Backdoor", 1, true) ~= nil
+		and string.find(code, "OnServerEvent", 1, true) ~= nil
+
+	-- installer ditempel di kotak ini -> salin, jangan dieksekusi
+    if isInstaller then
+            pcall(SXState.sxuShowInstaller)
+            SXState.sxuDeliverInstaller()
+            task.spawn(function() pcall(function() SXState.sxuAutoSetup(true) end) end)
+            return false
+        end
+
+	-- belum ada backdoor -> auto setup dulu, kode jalan setelah nyambung
+	if not BD.ok or not BD.remote or not BD.remote.Parent then
+		notify("BACKDOOR BELUM AKTIF — AUTO SETUP JALAN.", "success")
+		task.spawn(function()
+			local ok = SXState.sxuAutoSetup(true)
+			if ok and code ~= "" then
+				task.wait(0.4)
+				BD.run(code)
+			end
+		end)
+		return false
+	end
+
+	-- remote ada tapi diem -> verifikasi ulang sekali, kalau mati ya setup ulang
+	if not BD.verify() then
+		notify("REMOTE GA MERESPON — SETUP ULANG.", "success")
+		task.spawn(function()
+			BD.ok = false
+			local ok = SXState.sxuAutoSetup(true)
+			if ok and code ~= "" then
+				task.wait(0.4)
+				BD.run(code)
+			end
+		end)
+		return false
+	end
+
+	return BD.run(code)
+end
+
+-- ==================== [SXU-3] SERVER TOOLS ====================
+local function sxuSend(cmd, lua)
+	return function(...)
+		if BD.remote and BD.remote.Name == "SectorX_Backdoor" then return BD.run(cmd) end
+		return BD.run(type(lua) == "function" and lua(...) or lua)
+	end
+end
+
+SXState.sxuServerTools = function()
+	return {
+		godAll = sxuSend("god", [==[
+for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+	local c = p.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	if h then h.MaxHealth = 9e9; h.Health = 9e9 end
+end
+return "GOD ALL OK"
+]==]),
+		killAll = sxuSend("kill", [==[
+for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+	local c = p.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	if h then h.MaxHealth = math.huge; h.Health = math.huge; h.Health = 0 end
+end
+return "KILL ALL OK"
+]==]),
+		respawnAll = sxuSend("respawn", [==[
+for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+	pcall(function() p:LoadCharacter() end)
+end
+return "RESPAWN ALL OK"
+]==]),
+		serverEsp = sxuSend("sesp", [==[
+for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+	local c = p.Character
+	if c and not c:FindFirstChild("SXU_HL") then
+		local hl = Instance.new("Highlight")
+		hl.Name = "SXU_HL"
+		hl.FillColor = Color3.fromRGB(220, 238, 255)
+		hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+		hl.FillTransparency = 0.72
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Adornee = c
+		hl.Parent = c
+	end
+end
+return "SERVER ESP OK"
+]==]),
+		unEsp = sxuSend("unesp", [==[
+for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+	local c = p.Character
+	local hl = c and c:FindFirstChild("SXU_HL")
+	if hl then hl:Destroy() end
+end
+return "SERVER ESP OFF"
+]==]),
+setTime = function(v) BD.run("time:" .. tostring(tonumber(v) or 14)) end,
+		unlockFps = sxuSend("fps", "pcall(function() setfpscap(240) end) return 'FPS 240'"),
+	}
+end
+
+-- ==================== [SXU-3b] SKELETON SKY (VISUAL SERVER) ====================
+SXState.sxuSky = SXState.sxuSky or { on = false, preset = 0, store = nil }
+local SKY = SXState.sxuSky
+
+SKY.PRESETS = {
+	{ name = "SKELLY NIGHT", clock = 0, bright = 0.6, amb = {10, 6, 18}, out = {26, 16, 44}, fog = {12, 8, 22}, fogEnd = 320, star = 3000 },
+	{ name = "BONE FOG", clock = 7, bright = 1.4, amb = {120, 118, 110}, out = {190, 188, 176}, fog = {215, 212, 200}, fogEnd = 90, star = 0 },
+	{ name = "VOID", clock = 0, bright = 0.2, amb = {4, 4, 6}, out = {6, 6, 9}, fog = {0, 0, 0}, fogEnd = 45, star = 6000 },
+	{ name = "NEON BONE", clock = 1, bright = 2.2, amb = {80, 20, 130}, out = {150, 60, 220}, fog = {40, 10, 70}, fogEnd = 420, star = 1200 },
+}
+
+local function sxuC(t)
+	return string.format("Color3.fromRGB(%d,%d,%d)", t[1], t[2], t[3])
+end
+
+local function sxuSkyCode(p)
+	return string.format([==[
+local LG = game:GetService("Lighting")
+local function keep(name, v)
+	local f = LG:FindFirstChild("SXU_SKY_STORE")
+	if not f then
+		f = Instance.new("Folder")
+		f.Name = "SXU_SKY_STORE"
+		f.Parent = LG
+	end
+	if f:FindFirstChild(name) then return end
+	local o
+	if typeof(v) == "Color3" then
+		o = Instance.new("Color3Value")
+		o.Value = v
+	elseif typeof(v) == "number" then
+		o = Instance.new("NumberValue")
+		o.Value = v
+	else
+		return
+	end
+	o.Name = name
+	o.Parent = f
+end
+keep("ClockTime", LG.ClockTime)
+keep("Brightness", LG.Brightness)
+keep("Ambient", LG.Ambient)
+keep("OutdoorAmbient", LG.OutdoorAmbient)
+keep("FogColor", LG.FogColor)
+keep("FogEnd", LG.FogEnd)
+LG.ClockTime = %d
+LG.Brightness = %s
+LG.Ambient = %s
+LG.OutdoorAmbient = %s
+LG.FogColor = %s
+LG.FogEnd = %d
+local sky = LG:FindFirstChild("SXU_SKY")
+if not sky then
+	sky = Instance.new("Sky")
+	sky.Name = "SXU_SKY"
+	sky.Parent = LG
+end
+sky.StarCount = %d
+local atm = LG:FindFirstChild("SXU_ATM")
+if not atm then
+	atm = Instance.new("Atmosphere")
+	atm.Name = "SXU_ATM"
+	atm.Parent = LG
+end
+atm.Density = 0.42
+atm.Haze = 2
+atm.Glare = 0.4
+atm.Color = %s
+atm.Decay = %s
+return "SKY %s"
+]==], p.clock, tostring(p.bright), sxuC(p.amb), sxuC(p.out), sxuC(p.fog), p.fogEnd, p.star, sxuC(p.fog), sxuC(p.out), p.name)
+end
+
+local SXU_SKY_RESTORE = [==[
+local LG = game:GetService("Lighting")
+local f = LG:FindFirstChild("SXU_SKY_STORE")
+if f then
+	for _, v in ipairs(f:GetChildren()) do
+		pcall(function() LG[v.Name] = v.Value end)
+	end
+	f:Destroy()
+end
+for _, n in ipairs({ "SXU_SKY", "SXU_ATM" }) do
+	local o = LG:FindFirstChild(n)
+	if o then o:Destroy() end
+end
+return "SKY OFF"
+]==]
+
+SKY.applyLocal = function(p)
+	local LG = Lighting
+	if not SKY.store then
+		SKY.store = {
+			ClockTime = LG.ClockTime, Brightness = LG.Brightness,
+			Ambient = LG.Ambient, OutdoorAmbient = LG.OutdoorAmbient,
+			FogColor = LG.FogColor, FogEnd = LG.FogEnd,
+		}
+	end
+	local sky = LG:FindFirstChild("SXU_SKY_L")
+	local atm = LG:FindFirstChild("SXU_ATM_L")
+	if not p then
+		local s = SKY.store
+		if s then
+			LG.ClockTime = s.ClockTime
+			LG.Brightness = s.Brightness
+			LG.Ambient = s.Ambient
+			LG.OutdoorAmbient = s.OutdoorAmbient
+			LG.FogColor = s.FogColor
+			LG.FogEnd = s.FogEnd
+		end
+		if sky then sky:Destroy() end
+		if atm then atm:Destroy() end
+		return
+	end
+	if not sky then
+		sky = Instance.new("Sky")
+		sky.Name = "SXU_SKY_L"
+		sky.Parent = LG
+	end
+	if not atm then
+		atm = Instance.new("Atmosphere")
+		atm.Name = "SXU_ATM_L"
+		atm.Parent = LG
+	end
+	LG.ClockTime = p.clock
+	LG.Brightness = p.bright
+	LG.Ambient = Color3.fromRGB(p.amb[1], p.amb[2], p.amb[3])
+	LG.OutdoorAmbient = Color3.fromRGB(p.out[1], p.out[2], p.out[3])
+	LG.FogColor = Color3.fromRGB(p.fog[1], p.fog[2], p.fog[3])
+	LG.FogEnd = p.fogEnd
+	sky.StarCount = p.star
+	atm.Density = 0.42
+	atm.Haze = 2
+	atm.Glare = 0.4
+	atm.Color = Color3.fromRGB(p.fog[1], p.fog[2], p.fog[3])
+	atm.Decay = Color3.fromRGB(p.out[1], p.out[2], p.out[3])
+end
+
+SXState.sxuSkySet = function(i)
+	local p = SKY.PRESETS[i]
+	if not p then return end
+	SKY.preset = i
+	SKY.on = true
+	if BD.ok and BD.remote and BD.remote.Parent then
+		BD.run(sxuSkyCode(p))
+		notify("SKY SERVER: " .. p.name, "success")
+	else
+		SKY.applyLocal(p)
+		notify("SKY LOKAL: " .. p.name .. " (backdoor belum aktif)", "success")
+	end
+end
+
+SXState.sxuSkyOff = function()
+	SKY.on = false
+	SKY.preset = 0
+	if BD.ok and BD.remote and BD.remote.Parent then
+		BD.run(SXU_SKY_RESTORE)
+	else
+		SKY.applyLocal(nil)
+	end
+	notify("SKY OFF.", "success")
+end
+
+-- ==================== [SXU-4] CONSOLE PANEL ====================
+SXState.sxuConsole = nil
+SXState.sxuConsoleConn = nil
+
+local function sxuActionButton(parent, text, width)
+	local b = new("TextButton", {
+		Size = UDim2.fromOffset(width or 58, 26),
+		BackgroundColor3 = palette.buttonBase,
+		Text = text,
+		TextColor3 = palette.text,
+		TextSize = 9,
+		Font = Enum.Font.GothamBold,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		ZIndex = 610,
+	}, parent)
+	corner(b, 7)
+	bindTheme(b, "BackgroundColor3", "buttonBase")
+	bindTheme(b, "TextColor3", "text")
+	addOuterStroke(b, 0.8, 1.6)
+	return b
+end
+
+SXState.sxuOpenConsole = function()
+	if SXState.sxuConsole and SXState.sxuConsole.Parent then
+		SXState.sxuConsole.Visible = true
+		return
+	end
+
+	local GUI = sxCreateSurfaceRoot()
+	if not GUI then return end
+	GUI.Name = "SXU_BackdoorConsole"
+	stealthProtectGui(GUI, "SXU_BackdoorConsole")
+
+	local Main = new("Frame", {
+		Name = "Main",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(352, 432),
+		BackgroundColor3 = palette.bg,
+		BackgroundTransparency = 0.05,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		ZIndex = 600,
+	}, GUI)
+	new("UISizeConstraint", {MinSize = Vector2.new(300, 366), MaxSize = Vector2.new(760, 860)}, Main)
+	corner(Main, 14)
+	addOuterStroke(Main, 1.5, 1.6)
+	addGlossLayer(Main, 3)
+	if attachMenuBg then attachMenuBg(Main, "SXU_BackdoorConsole", true) end
+	SXState.sxuConsole = Main
+
+	local header = new("Frame", {
+		Name = "Header",
+		Size = UDim2.new(1, 0, 0, 26),
+		BackgroundColor3 = palette.header,
+		BackgroundTransparency = palette.headerTrans,
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 602,
+	}, Main)
+	corner(header, 14)
+	new("Frame", {Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = palette.header, BorderSizePixel = 0, ZIndex = 602}, header)
+	bindTheme(header, "BackgroundColor3", "header")
+
+	local title = textLabel(header, "SERVER BACKDOOR", UDim2.fromOffset(12, 0), UDim2.new(1, -92, 1, 0), 10, "accent", Enum.Font.GothamBlack)
+	title.ZIndex = 603
+	addShimmer(title, 1.8, 0.0)
+
+	local minBtn = sxuActionButton(header, "-", 18)
+	minBtn.AnchorPoint = Vector2.new(1, 0.5)
+	minBtn.Position = UDim2.new(1, -26, 0.5, 0)
+	minBtn.Size = UDim2.fromOffset(18, 18)
+	local closeBtn = sxuActionButton(header, "x", 18)
+	closeBtn.AnchorPoint = Vector2.new(1, 0.5)
+	closeBtn.Position = UDim2.new(1, -5, 0.5, 0)
+	closeBtn.Size = UDim2.fromOffset(18, 18)
+
+	-- zona atas: status + quick + toggle (list layout, tidak bisa tumpuk)
+	local top = new("Frame", {
+		Position = UDim2.fromOffset(10, 30),
+		Size = UDim2.new(1, -20, 0, 122),
+		BackgroundTransparency = 1,
+		ZIndex = 604,
+	}, Main)
+	new("UIListLayout", {FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, top)
+
+	local status = textLabel(top, "STATUS: CEK...", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 16), 9, "muted", Enum.Font.GothamBold)
+	status.LayoutOrder = 1
+	status.ZIndex = 605
+	bindTheme(status, "TextColor3", "muted")
+
+	local function refreshStatus()
+		if BD.ok then
+			status.Text = "STATUS: TERPASANG • " .. tostring(BD.kind)
+			status.TextColor3 = palette.green
+		else
+			status.Text = "STATUS: BELUM — KLIK INJECT"
+			status.TextColor3 = palette.muted
+		end
+	end
+
+	local quick = new("Frame", {Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, LayoutOrder = 2, ZIndex = 605}, top)
+	new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder}, quick)
+
+	local out = new("ScrollingFrame", {
+		Position = UDim2.fromOffset(10, 158),
+		Size = UDim2.new(1, -20, 1, -260),
+		BackgroundColor3 = palette.panel,
+		BackgroundTransparency = 0.06,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = palette.accent,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ClipsDescendants = true,
+		Active = true,
+		ZIndex = 605,
+	}, Main)
+	corner(out, 8)
+	addOuterStroke(out, 0.8, 1.6)
+	new("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, out)
+	new("UIPadding", {PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), PaddingTop = UDim.new(0, 4)}, out)
+
+	local function push(text)
+		local l = new("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 14),
+			BackgroundTransparency = 1,
+			Text = tostring(text),
+			TextColor3 = palette.muted,
+			TextSize = 9,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextWrapped = true,
+			ZIndex = 606,
+		}, out)
+		bindTheme(l, "TextColor3", "muted")
+		task.defer(function()
+			out.CanvasPosition = Vector2.new(0, out.AbsoluteCanvasSize.Y)
+		end)
+	end
+
+    -- ===== panel installer (jalur cadangan kalau clipboard mati) =====
+    local inst = new("Frame", {
+            Name = "InstallerPane",
+            Position = UDim2.fromOffset(10, 158),
+            Size = UDim2.new(1, -20, 1, -260),
+            BackgroundColor3 = palette.panel,
+            BackgroundTransparency = 0.03,
+            BorderSizePixel = 0,
+            Visible = false,
+            Active = true,
+            ZIndex = 615,
+        }, Main)
+	corner(inst, 8)
+	addOuterStroke(inst, 0.8, 1.6)
+	SXState.sxuInstallerPane = inst
+
+	local instBar = new("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, ZIndex = 616 }, inst)
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 5),
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, instBar)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), PaddingTop = UDim.new(0, 4) }, instBar)
+
+	local instTitle = textLabel(instBar, "SERVER INSTALLER", UDim2.fromOffset(0, 0), UDim2.fromOffset(112, 18), 9, "accent", Enum.Font.GothamBold)
+	instTitle.LayoutOrder = 1
+	instTitle.ZIndex = 617
+
+	local copyB = sxuActionButton(instBar, "COPY", 46)
+	copyB.LayoutOrder = 2
+	local saveB = sxuActionButton(instBar, "SAVE", 46)
+	saveB.LayoutOrder = 3
+	local printB = sxuActionButton(instBar, "PRINT", 46)
+	printB.LayoutOrder = 4
+    local useB = sxuActionButton(instBar, "USE", 40)
+        useB.LayoutOrder = 5
+        local instClose = sxuActionButton(instBar, "X", 24)
+        instClose.LayoutOrder = 6
+
+	local instScroll = new("ScrollingFrame", {
+		Position = UDim2.fromOffset(6, 30),
+		Size = UDim2.new(1, -12, 1, -36),
+		BackgroundColor3 = palette.bg,
+		BackgroundTransparency = 0.15,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = palette.accent,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ClipsDescendants = true,
+		Active = true,
+		ZIndex = 617,
+	}, inst)
+	corner(instScroll, 6)
+
+local instBox = new("TextBox", {
+		Position = UDim2.fromOffset(5, 4),
+		Size = UDim2.new(1, -10, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = palette.text,
+		TextSize = 9,
+		Font = Enum.Font.Code,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		MultiLine = true,
+		ClearTextOnFocus = false,
+		Active = true,
+		Selectable = true,
+		TextEditable = true,
+		ZIndex = 618,
+	}, instScroll)
+	SXState.sxuInstallerBox = instBox
+
+	bindClick(copyB, function()
+		local ok, msg = sxuClip(instBox.Text)
+		push("> copy: " .. msg)
+		notify(ok and "CLIPBOARD OK." or ("CLIPBOARD GAGAL — " .. msg), ok and "success" or "error")
+	end)
+
+	bindClick(saveB, function()
+		local ok, msg, path = sxuSaveInstaller(instBox.Text)
+		push("> save: " .. (ok and tostring(path) or msg))
+		notify(ok and ("FILE: " .. tostring(path)) or ("SAVE GAGAL — " .. msg), ok and "success" or "error")
+	end)
+
+	bindClick(printB, function()
+		local ok, msg = sxuPrintInstaller(instBox.Text)
+		notify(ok and "DICETAK KE CONSOLE EXECUTOR." or ("PRINT GAGAL — " .. msg), ok and "success" or "error")
+	end)
+
+    bindClick(useB, function()
+		local mainInput = SXState.sxuInputBox
+		if not mainInput or not mainInput.Parent then return end
+		local src = instBox.Text
+		if src == "" then src = SXU_SERVER_CODE end
+		mainInput.Text = src
+		inst.Visible = false
+		push("> installer dipindah ke kotak bawah")
+		task.defer(function()
+			pcall(function()
+				mainInput:CaptureFocus()
+				mainInput.CursorPosition = #mainInput.Text + 1
+			end)
+		end)
+	end)
+
+	bindClick(instClose, function() inst.Visible = false end)
+
+	local input = new("TextBox", {
+		Position = UDim2.new(0, 10, 1, -96),
+		Size = UDim2.new(1, -20, 0, 52),
+		BackgroundColor3 = palette.card,
+		BackgroundTransparency = 0.05,
+		Text = "",
+		PlaceholderText = "server code / lua...",
+		PlaceholderColor3 = palette.muted,
+		TextColor3 = palette.text,
+		TextSize = 10,
+		Font = Enum.Font.Code,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		MultiLine = true,
+		ClearTextOnFocus = false,
+		BorderSizePixel = 0,
+		ZIndex = 606,
+	}, Main)
+	corner(input, 8)
+	addOuterStroke(input, 0.8, 1.6)
+	bindTheme(input, "BackgroundColor3", "card")
+    SXState.sxuInputBox = input
+
+	local bottom = new("Frame", {
+		Position = UDim2.new(0, 10, 1, -36),
+		Size = UDim2.new(1, -20, 0, 26),
+		BackgroundTransparency = 1,
+		ZIndex = 606,
+	}, Main)
+	new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), HorizontalAlignment = Enum.HorizontalAlignment.Right, SortOrder = Enum.SortOrder.LayoutOrder}, bottom)
+	new("UIPadding", {PaddingRight = UDim.new(0, 22)}, bottom)
+
+	local clrBtn = sxuActionButton(bottom, "CLR", 52)
+	local runBtn = sxuActionButton(bottom, "RUN", 52)
+
+	-- grip resize pojok kanan bawah
+	local grip = new("TextButton", {
+		Name = "ResizeGrip",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -4, 1, -4),
+		Size = UDim2.fromOffset(16, 16),
+		BackgroundTransparency = 1,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 625,
+	}, Main)
+	for i = 1, 3 do
+		local line = new("Frame", {
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -1, 1, -1 - (i - 1) * 5),
+			Size = UDim2.fromOffset(4 + i * 3, 1),
+			BackgroundColor3 = palette.muted,
+			BackgroundTransparency = 0.3,
+			BorderSizePixel = 0,
+			Rotation = -45,
+			ZIndex = 626,
+		}, grip)
+		bindTheme(line, "BackgroundColor3", "muted")
+	end
+
+	local resizing, rsStart, rsSize = false, Vector2.zero, Vector2.zero
+	grip.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			resizing = true
+			rsStart = Vector2.new(i.Position.X, i.Position.Y)
+			local a = Main.AbsoluteSize
+			rsSize = Vector2.new(a.X, a.Y)
+			Main.Size = UDim2.fromOffset(a.X, a.Y)
+		end
+	end)
+	sxuTrack(UserInputService.InputChanged:Connect(function(i)
+		if not resizing then return end
+		if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+		local d = Vector2.new(i.Position.X, i.Position.Y) - rsStart
+		Main.Size = UDim2.fromOffset(
+			math.clamp(rsSize.X + d.X, 300, 760),
+			math.clamp(rsSize.Y + d.Y, 366, 860)
+		)
+	end))
+	sxuTrack(UserInputService.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			resizing = false
+		end
+	end))
+
+	-- drag pindah lewat judul
+	local dragging, dragStart, startPos = false, Vector2.zero, UDim2.new()
+	title.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = Vector2.new(i.Position.X, i.Position.Y)
+			startPos = Main.Position
+		end
+	end)
+	sxuTrack(UserInputService.InputChanged:Connect(function(i)
+		if not dragging then return end
+		if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+		local d = Vector2.new(i.Position.X, i.Position.Y) - dragStart
+		Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end))
+	sxuTrack(UserInputService.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end))
+
+	-- quick action
+local tools = SXState.sxuServerTools()
+    local quicks = {
+        { "INJECT", function() SXState.sxuInject(false) end },
+        { "SETUP", function() SXState.sxuAutoSetup(false) end },
+        { "GOD", tools.godAll },
+        { "KILL", tools.killAll },
+        { "RESPAWN", tools.respawnAll },
+    }
+	for idx, q in ipairs(quicks) do
+		local b = sxuActionButton(quick, q[1], 58)
+		b.Size = UDim2.fromOffset(0, 26)
+		b.AutomaticSize = Enum.AutomaticSize.X
+		b.LayoutOrder = idx
+		new("UIPadding", {PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5)}, b)
+		bindClick(b, function()
+			push("> " .. q[1])
+			q[2]()
+			refreshStatus()
+		end)
+	end
+
+	bindClick(clrBtn, function()
+		for _, c in ipairs(out:GetChildren()) do
+			if c:IsA("TextLabel") then c:Destroy() end
+		end
+		table.clear(BD.results)
+	end)
+
+bindClick(runBtn, function()
+	local code = input.Text
+	if code == "" then
+		push("! kotak kosong — klik INSTALLER dulu")
+		return
+	end
+	push("> " .. code:gsub("\n", " "):sub(1, 60))
+    local low = string.lower(code)
+	if low == "list" then
+		input.Text = ""
+		SXState.sxuList()
+		return
+	end
+	local tnum = low:match("^test%s+(%d+)$")
+	if tnum then
+		input.Text = ""
+		SXState.sxuTest(tnum)
+		return
+	end
+	local isInstaller = string.find(code, "SectorX_Backdoor", 1, true) ~= nil
+		and string.find(code, "OnServerEvent", 1, true) ~= nil
+	if not isInstaller then
+		input.Text = ""
+	end
+	SXState.sxuRun(code)
+	refreshStatus()
+end)
+
+	bindClick(closeBtn, function() Main.Visible = false end)
+	bindClick(minBtn, function()
+		Main.Size = (Main.Size.Y.Offset == 26) and UDim2.fromOffset(352, 432) or UDim2.new(0, 0, 0, 26)
+	end)
+
+	for _, r in ipairs(BD.results) do push(r) end
+	refreshStatus()
+    if not BD.ok then
+		push("! installer tidak dijalankan dari kotak ini — klik SETUP")
+		push("! SETUP buka panel INSTALLER: COPY / SAVE / PRINT")
+	end
+
+	-- watchdog status: cek remote benar-benar menjawab
+	task.spawn(function()
+		while Main.Parent and alive do
+			if BD.remote and BD.remote.Parent then pcall(BD.verify) end
+			refreshStatus()
+			task.wait(5)
+		end
+	end)
+end
+
+-- ==================== [SXU-5] REMOTE LAB (AUTO FIND + FIRE) ====================
+SXState.sxuLab = SXState.sxuLab or {
+	win = nil, remote = nil, conns = {}, results = {}, auto = true, push = nil,
+	cands = {}, seen = {}, payloads = {}, running = false, hits = 0,
+}
+local LAB = SXState.sxuLab
+
+local function sxuLabLog(text)
+	table.insert(LAB.results, tostring(text))
+	if #LAB.results > 80 then table.remove(LAB.results, 1) end
+	if LAB.push then pcall(LAB.push, tostring(text)) end
+end
+
+local function sxuSer(v, depth)
+	depth = depth or 0
+	local t = typeof(v)
+	if t == "string" then return ("%q"):format(v) end
+	if t == "number" or t == "boolean" then return tostring(v) end
+	if t == "table" and depth < 3 then
+		local parts = {}
+		for k, val in pairs(v) do
+			local key = type(k) == "string" and (k .. " = ") or ""
+			table.insert(parts, key .. sxuSer(val, depth + 1))
+		end
+		return "{" .. table.concat(parts, ", ") .. "}"
+	end
+	return "nil"
+end
+
+local function sxuLabResolve(path)
+	path = tostring(path or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if path == "" then return nil end
+	local node = game
+	for part in path:gmatch("[^%.]+") do
+		local ok, nxt = pcall(function() return node[part] end)
+		if not ok or not nxt then return nil end
+		node = nxt
+	end
+	if node:IsA("RemoteEvent") or node:IsA("RemoteFunction") then return node end
+	return nil
+end
+
+local function sxuLabBind(r)
+	for _, c in ipairs(LAB.conns) do pcall(function() c:Disconnect() end) end
+	LAB.conns = {}
+	LAB.remote = r
+	if r:IsA("RemoteEvent") then
+		table.insert(LAB.conns, r.OnClientEvent:Connect(function(...)
+			local args = { ... }
+			local shown = {}
+			for i = 1, #args do shown[i] = tostring(args[i]) end
+			sxuLabLog("< " .. table.concat(shown, " | "):sub(1, 70))
+			if LAB.auto and LAB.argBox and LAB.argBox.Parent then
+				if #args == 1 and type(args[1]) == "table" then
+					LAB.argBox.Text = sxuSer(args[1])
+				else
+					local items = {}
+					for i = 1, #args do table.insert(items, sxuSer(args[i])) end
+					LAB.argBox.Text = table.concat(items, ", ")
+				end
+			end
+		end))
+	end
+	sxuLabLog("> bind " .. r:GetFullName())
+end
+
+local function sxuLabParse(text)
+	local trimmed = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if trimmed == "" then return {}, nil, false end
+	local single = trimmed:sub(1, 1) == "{"
+	local body = single and ("return " .. trimmed) or ("return {" .. trimmed .. "}")
+	local fn, err = loadstring(body)
+	if not fn then return nil, tostring(err) end
+	local ok, res = pcall(fn)
+	if not ok then return nil, tostring(res) end
+	return res, nil, single
+end
+
+local function sxuLabFire()
+	if not LAB.remote or not LAB.remote.Parent then
+		sxuLabLog("! remote belum dipilih")
+		return
+	end
+	local res, err, single = sxuLabParse(LAB.argBox.Text)
+	if not res then
+		sxuLabLog("! parse: " .. tostring(err))
+		return
+	end
+	local ok = pcall(function()
+		if LAB.remote:IsA("RemoteFunction") then
+			if single then return LAB.remote:InvokeServer(res) end
+			return LAB.remote:InvokeServer(table.unpack(res))
+		end
+		if single then LAB.remote:FireServer(res) else LAB.remote:FireServer(table.unpack(res)) end
+	end)
+	sxuLabLog(ok and ("> FIRE " .. LAB.remote.Name) or "! kirim gagal")
+end
+
+SXState.sxuOpenLab = function()
+	if LAB.win and LAB.win.Parent then
+		LAB.win.Visible = true
+		return
+	end
+
+	local GUI = sxCreateSurfaceRoot()
+	if not GUI then return end
+	GUI.Name = "SXU_RemoteLab"
+	stealthProtectGui(GUI, "SXU_RemoteLab")
+
+	local Main = new("Frame", {
+		Name = "Main",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(352, 430),
+		BackgroundColor3 = palette.bg,
+		BackgroundTransparency = 0.05,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		ZIndex = 700,
+	}, GUI)
+	new("UISizeConstraint", { MinSize = Vector2.new(300, 366), MaxSize = Vector2.new(760, 820) }, Main)
+	corner(Main, 14)
+	addOuterStroke(Main, 1.5, 1.6)
+	addGlossLayer(Main, 3)
+	if attachMenuBg then attachMenuBg(Main, "SXU_RemoteLab", true) end
+	LAB.win = Main
+
+	local header = new("Frame", {
+		Name = "Header",
+		Size = UDim2.new(1, 0, 0, 26),
+		BackgroundColor3 = palette.header,
+		BackgroundTransparency = palette.headerTrans,
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 702,
+	}, Main)
+	corner(header, 14)
+	new("Frame", { Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = palette.header, BorderSizePixel = 0, ZIndex = 702 }, header)
+	bindTheme(header, "BackgroundColor3", "header")
+
+	local title = textLabel(header, "REMOTE LAB", UDim2.fromOffset(12, 0), UDim2.new(1, -92, 1, 0), 10, "accent", Enum.Font.GothamBlack)
+	title.ZIndex = 703
+	addShimmer(title, 1.8, 0.0)
+
+	local minBtn = sxuActionButton(header, "-", 18)
+	minBtn.AnchorPoint = Vector2.new(1, 0.5)
+	minBtn.Position = UDim2.new(1, -26, 0.5, 0)
+	minBtn.Size = UDim2.fromOffset(18, 18)
+	local closeBtn = sxuActionButton(header, "x", 18)
+	closeBtn.AnchorPoint = Vector2.new(1, 0.5)
+	closeBtn.Position = UDim2.new(1, -5, 0.5, 0)
+	closeBtn.Size = UDim2.fromOffset(18, 18)
+
+	local pathBox = new("TextBox", {
+		Position = UDim2.fromOffset(10, 32),
+		Size = UDim2.new(1, -20, 0, 26),
+		BackgroundColor3 = palette.card,
+		BackgroundTransparency = 0.05,
+		Text = "",
+		PlaceholderText = "ReplicatedStorage.X.Remote",
+		PlaceholderColor3 = palette.muted,
+		TextColor3 = palette.text,
+		TextSize = 9,
+		Font = Enum.Font.Code,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+		BorderSizePixel = 0,
+		ZIndex = 705,
+	}, Main)
+	corner(pathBox, 8)
+	addOuterStroke(pathBox, 0.8, 1.6)
+	bindTheme(pathBox, "BackgroundColor3", "card")
+
+	local row1 = new("Frame", { Position = UDim2.fromOffset(10, 62), Size = UDim2.new(1, -20, 0, 26), BackgroundTransparency = 1, ZIndex = 705 }, Main)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, row1)
+
+	local autoB = sxuActionButton(row1, "AUTO", 58)
+	autoB.LayoutOrder = 1
+	local stopB = sxuActionButton(row1, "STOP", 58)
+	stopB.LayoutOrder = 2
+	local listB = sxuActionButton(row1, "LIST", 58)
+	listB.LayoutOrder = 3
+	local bindB = sxuActionButton(row1, "BIND", 58)
+	bindB.LayoutOrder = 4
+	local capB = sxuActionButton(row1, LAB.auto and "CAP ON" or "CAP OFF", 58)
+	capB.LayoutOrder = 5
+
+	local list = new("ScrollingFrame", {
+		Position = UDim2.fromOffset(10, 92),
+		Size = UDim2.new(1, -20, 0, 96),
+		BackgroundColor3 = palette.panel,
+		BackgroundTransparency = 0.06,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = palette.accent,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ClipsDescendants = true,
+		Active = true,
+		ZIndex = 705,
+	}, Main)
+	corner(list, 8)
+	addOuterStroke(list, 0.8, 1.6)
+	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5), PaddingTop = UDim.new(0, 4) }, list)
+
+	local argBox = new("TextBox", {
+		Position = UDim2.fromOffset(10, 194),
+		Size = UDim2.new(1, -20, 0, 70),
+		BackgroundColor3 = palette.card,
+		BackgroundTransparency = 0.05,
+		Text = "",
+		PlaceholderText = '{ message = "halo", scope = "global" }  atau  "teks", 1, true',
+		PlaceholderColor3 = palette.muted,
+		TextColor3 = palette.text,
+		TextSize = 9,
+		Font = Enum.Font.Code,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		MultiLine = true,
+		ClearTextOnFocus = false,
+		BorderSizePixel = 0,
+		ZIndex = 706,
+	}, Main)
+	corner(argBox, 8)
+	addOuterStroke(argBox, 0.8, 1.6)
+	LAB.argBox = argBox
+
+	local row2 = new("Frame", { Position = UDim2.fromOffset(10, 268), Size = UDim2.new(1, -20, 0, 26), BackgroundTransparency = 1, ZIndex = 706 }, Main)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, row2)
+
+	local fireB = sxuActionButton(row2, "FIRE", 58)
+	fireB.LayoutOrder = 1
+	local clrB = sxuActionButton(row2, "CLR", 58)
+	clrB.LayoutOrder = 2
+
+	local logFrame = new("ScrollingFrame", {
+		Position = UDim2.fromOffset(10, 300),
+		Size = UDim2.new(1, -20, 1, -306),
+		BackgroundColor3 = palette.panel,
+		BackgroundTransparency = 0.06,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = palette.accent,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ClipsDescendants = true,
+		Active = true,
+		ZIndex = 705,
+	}, Main)
+	corner(logFrame, 8)
+	addOuterStroke(logFrame, 0.8, 1.6)
+	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, logFrame)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5), PaddingTop = UDim.new(0, 4) }, logFrame)
+
+	LAB.push = function(text)
+		local l = new("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 14),
+			BackgroundTransparency = 1,
+			Text = text,
+			TextColor3 = palette.muted,
+			TextSize = 9,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextWrapped = true,
+			ZIndex = 706,
+		}, logFrame)
+		bindTheme(l, "TextColor3", "muted")
+		task.defer(function() logFrame.CanvasPosition = Vector2.new(0, logFrame.AbsoluteCanvasSize.Y) end)
+	end
+
+	for _, r in ipairs(LAB.results) do LAB.push(r) end
+
+	local function fillList()
+		for _, c in ipairs(list:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		for i, item in ipairs(LAB.cands) do
+			if i > 70 then break end
+			local r = item.r
+			if r.Parent then
+				local b = new("TextButton", {
+					Size = UDim2.new(1, 0, 0, 18),
+					BackgroundColor3 = palette.card,
+					BackgroundTransparency = item.hits > 0 and 0.1 or 0.45,
+					BorderSizePixel = 0,
+					Text = " " .. (item.hits > 0 and ("[" .. item.hits .. "] ") or "") .. r:GetFullName(),
+					TextColor3 = item.hits > 0 and palette.accent or palette.text,
+					TextSize = 9,
+					Font = Enum.Font.Code,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+					AutoButtonColor = false,
+					LayoutOrder = i,
+					ZIndex = 706,
+				}, list)
+				corner(b, 6)
+				bindClick(b, function()
+					pathBox.Text = r:GetFullName()
+					sxuLabBind(r)
+					local pl = LAB.payloads[r]
+					if pl and #pl > 0 then
+						if #pl == 1 and type(pl[1]) == "table" then
+							argBox.Text = sxuSer(pl[1])
+						else
+							local items = {}
+							for k = 1, #pl do table.insert(items, sxuSer(pl[k])) end
+							argBox.Text = table.concat(items, ", ")
+						end
+						sxuLabLog("> payload terakhir dimuat")
+					end
+				end)
+			end
+		end
+	end
+
+	local function rescan()
+		local raw = BD.scan(true)
+		local out = {}
+		for _, r in ipairs(raw) do
+			table.insert(out, { r = r, hits = LAB.seen[r] or 0 })
+		end
+		table.sort(out, function(a, b)
+			if a.hits ~= b.hits then return a.hits > b.hits end
+			return a.r.Name < b.r.Name
+		end)
+		LAB.cands = out
+		fillList()
+		return #out
+	end
+
+	bindClick(listB, function()
+		local n = rescan()
+		sxuLabLog("> daftar diperbarui: " .. n .. " remote")
+	end)
+
+	bindClick(autoB, function()
+		if LAB.running then
+			LAB.running = false
+			sxuLabLog("! auto dihentikan")
+			return
+		end
+		rescan()
+		LAB.running = true
+		task.spawn(function()
+			local total = math.min(#LAB.cands, 40)
+			sxuLabLog("> auto tembak " .. total .. " kandidat teratas")
+			for i = 1, total do
+				if not LAB.running or not Main.Parent then break end
+				local r = LAB.cands[i] and LAB.cands[i].r
+				if r and r.Parent and r.Name ~= "SectorX_Backdoor_Local" then
+					local tries = (i <= 12) and 7 or 2
+					if sxuTry(r, tries) and sxuTry(r, 1) then
+						LAB.seen[r] = (LAB.seen[r] or 0) + 1
+						pathBox.Text = r:GetFullName()
+						sxuLabBind(r)
+						sxuLabLog("OK: " .. r.Name)
+						notify("REMOTE JALAN: " .. r.Name, "success")
+						LAB.running = false
+						rescan()
+						return
+					end
+				end
+				if i % 5 == 0 then
+					sxuLabLog("..." .. i .. "/" .. total)
+					rescan()
+				end
+				task.wait(0.05)
+			end
+			LAB.running = false
+			sxuLabLog("! tidak ada yang menjawab — coba LIST lalu pilih manual")
+			rescan()
+		end)
+	end)
+
+	bindClick(stopB, function()
+		LAB.running = false
+		sxuLabLog("! auto dihentikan")
+	end)
+
+	bindClick(bindB, function()
+		local r = sxuLabResolve(pathBox.Text)
+		if r then
+			sxuLabBind(r)
+		else
+			sxuLabLog("! path tidak valid / bukan remote")
+		end
+	end)
+
+	bindClick(capB, function()
+		LAB.auto = not LAB.auto
+		capB.Text = LAB.auto and "CAP ON" or "CAP OFF"
+		sxuLabLog("> capture " .. (LAB.auto and "aktif" or "mati"))
+	end)
+
+	bindClick(clrB, function()
+		argBox.Text = ""
+		for _, c in ipairs(logFrame:GetChildren()) do
+			if c:IsA("TextLabel") then c:Destroy() end
+		end
+		table.clear(LAB.results)
+	end)
+
+	bindClick(fireB, function() sxuLabFire() end)
+
+	bindClick(closeBtn, function() Main.Visible = false end)
+	bindClick(minBtn, function()
+		Main.Size = (Main.Size.Y.Offset == 26) and UDim2.fromOffset(352, 430) or UDim2.new(0, 0, 0, 26)
+	end)
+
+	local dragging, dragStart, startPos = false, Vector2.zero, UDim2.new()
+	title.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = Vector2.new(i.Position.X, i.Position.Y)
+			startPos = Main.Position
+		end
+	end)
+	sxuTrack(UserInputService.InputChanged:Connect(function(i)
+		if not dragging then return end
+		if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+		local d = Vector2.new(i.Position.X, i.Position.Y) - dragStart
+		Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end))
+	sxuTrack(UserInputService.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+	end))
+
+	local grip = new("TextButton", {
+		Name = "ResizeGrip",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -4, 1, -4),
+		Size = UDim2.fromOffset(16, 16),
+		BackgroundTransparency = 1,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 725,
+	}, Main)
+	for i = 1, 3 do
+		local line = new("Frame", {
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -1, 1, -1 - (i - 1) * 5),
+			Size = UDim2.fromOffset(4 + i * 3, 1),
+			BackgroundColor3 = palette.muted,
+			BackgroundTransparency = 0.3,
+			BorderSizePixel = 0,
+			Rotation = -45,
+			ZIndex = 726,
+		}, grip)
+		bindTheme(line, "BackgroundColor3", "muted")
+	end
+
+	local resizing, rsStart, rsSize = false, Vector2.zero, Vector2.zero
+	grip.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			resizing = true
+			rsStart = Vector2.new(i.Position.X, i.Position.Y)
+			local a = Main.AbsoluteSize
+			rsSize = Vector2.new(a.X, a.Y)
+			Main.Size = UDim2.fromOffset(a.X, a.Y)
+		end
+	end)
+	sxuTrack(UserInputService.InputChanged:Connect(function(i)
+		if not resizing then return end
+		if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+		local d = Vector2.new(i.Position.X, i.Position.Y) - rsStart
+		Main.Size = UDim2.fromOffset(math.clamp(rsSize.X + d.X, 300, 760), math.clamp(rsSize.Y + d.Y, 366, 820))
+	end))
+	sxuTrack(UserInputService.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then resizing = false end
+	end))
+
+	rescan()
+	Main.Size = UDim2.new(0, 0, 0, 0)
+	playTween(Main, 0.22, { Size = UDim2.fromOffset(352, 430) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+	if applyShinyStyleToMenu then
+		task.defer(function() if GUI.Parent then pcall(applyShinyStyleToMenu, GUI, "SXU_RemoteLab") end end)
+	end
+end
+
+SXState.sxuShutdown = function()
+	SXState.bd.ours = false
+	if SXState.sxuLab then
+		SXState.sxuLab.running = false
+		for _, c in ipairs(SXState.sxuLab.conns) do pcall(function() c:Disconnect() end) end
+		if SXState.sxuLab.win then pcall(function() SXState.sxuLab.win:Destroy() end) end
+	end
+	for _, c in ipairs(BD.conns) do pcall(function() c:Disconnect() end) end
+	BD.conns = {}
+	for _, c in ipairs(SXState.sxuConns or {}) do pcall(function() c:Disconnect() end) end
+	SXState.sxuConns = {}
+	if SXState.sxuConsole then pcall(function() SXState.sxuConsole:Destroy() end) end
+	SXState.sxuConsole = nil
+	SXState.sxuLoaded = false
+end
+
+-- Lifecycle: ikut mati bersama SurfaceRoot (panic / re-execute)
+SurfaceRoot.Destroying:Connect(function()
+	pcall(SXState.sxuShutdown)
+end)
+
+-- Hotkey console (Insert) — cek textbox fokus dulu
+sxuTrack(UserInputService.InputBegan:Connect(function(input, processed)
+	if processed or not alive then return end
+	if input.KeyCode ~= Enum.KeyCode.Insert then return end
+	if UserInputService:GetFocusedTextBox() then return end
+	SXState.sxuOpenConsole()
+end))
+
+-- BOOT OTOMATIS: AC langsung nyala, lalu auto setup backdoor
+task.spawn(function()
+	if not game:IsLoaded() then game.Loaded:Wait() end
+	task.wait(2)
+	task.wait(1)
+	pcall(function() SXState.sxuAutoSetup(true) end)
+end)
+
+-- ============================================================
+-- [ALDYBEEE SECTOR X - SKELETON SKY SYSTEM]
+-- Local Skybox Animation + Spooky Sound
+-- Toggle ON/OFF dengan cleanup
+-- ============================================================
+
+;(function()
+    local skyState = {
+        enabled = false,
+        generation = 0,
+        sky = nil,
+        createdSky = false,
+        previous = nil,
+        sounds = {},
+        soundConnections = {},
+        currentSound = nil,
+        soundIndex = 0,
+        sound = nil,
+        warningEffect = nil,
+        warningTween = nil,
+    }
+
+    SXState.skeletonSky = skyState
+
+    local faces = {
+        "SkyboxBk",
+        "SkyboxDn",
+        "SkyboxFt",
+        "SkyboxLf",
+        "SkyboxRt",
+        "SkyboxUp",
+    }
+
+    local images = {
+        "rbxassetid://169585459",
+        "rbxassetid://169585475",
+        "rbxassetid://169585485",
+        "rbxassetid://169585502",
+        "rbxassetid://169585515",
+        "rbxassetid://169585502",
+        "rbxassetid://169585485",
+        "rbxassetid://169585475",
+    }
+
+    local function applySkyImage(sky, image)
+        for _, face in ipairs(faces) do
+            sky[face] = image
+        end
+    end
+
+    SXState.setSkeletonSkyEnabled = function(enabled, silent)
+        enabled = enabled == true
+
+        if enabled == skyState.enabled then
+            return skyState.enabled
+        end
+
+        if enabled then
+            local lighting = game:GetService("Lighting")
+            local sky = lighting:FindFirstChildOfClass("Sky")
+
+            skyState.createdSky = sky == nil
+
+            if not sky then
+                sky = Instance.new("Sky")
+                sky.Name = "SX_SkeletonSky"
+                sky.Parent = lighting
+            end
+
+            skyState.sky = sky
+            skyState.previous = {}
+
+            for _, face in ipairs(faces) do
+                skyState.previous[face] = sky[face]
+            end
+
+            skyState.enabled = true
+            skyState.generation += 1
+
+            local generation = skyState.generation
+
+            -- ============================================================
+-- SKELETON SKY WARNING COLOR CYCLE
+-- Smooth color transition, no rapid flashing.
+-- ============================================================
+
+-- ============================================================
+-- SKELETON WARNING COLOR CYCLE
+-- VIVID COLORS / DIRECT SWITCH / NO SMOOTH TWEEN
+-- ============================================================
+
+local warningColors = {
+    Color3.fromRGB(255, 0, 0),       -- BLOOD RED
+    Color3.fromRGB(180, 0, 255),     -- ELECTRIC PURPLE
+    Color3.fromRGB(0, 45, 255),      -- DEEP BLUE
+    Color3.fromRGB(0, 255, 65),      -- NEON GREEN
+    Color3.fromRGB(255, 190, 0),     -- WARNING YELLOW
+    Color3.fromRGB(255, 0, 130),     -- HOT PINK
+    Color3.fromRGB(0, 220, 255),     -- ELECTRIC CYAN
+}
+
+local warningEffect = Instance.new("ColorCorrectionEffect")
+warningEffect.Name = "SX_SkeletonSky_WarningColors"
+warningEffect.TintColor = warningColors[1]
+warningEffect.Brightness = -0.02
+warningEffect.Contrast = 0.08
+warningEffect.Saturation = 0.25
+warningEffect.Parent = lighting
+
+skyState.warningEffect = warningEffect
+
+task.spawn(function()
+    local index = 1
+
+    while alive
+        and skyState.enabled
+        and skyState.generation == generation
+        and warningEffect.Parent do
+
+        warningEffect.TintColor = warningColors[index]
+
+        index = (index % #warningColors) + 1
+
+        task.wait(1.5)
+    end
+end)
+
+-- ============================================================
+-- SHEDLETSKY AUDIO SYSTEM
+-- 5 TRACKS + 1 SPOOKY AMBIENCE
+-- ============================================================
+
+local shedletskyTracks = {
+    {name = "c00lkidd1", id = "rbxassetid://82020270111776"},
+    {name = "c00lkidd2", id = "rbxassetid://98507417558287"},
+    {name = "c00lkidd3", id = "rbxassetid://86474191257848"},
+    {name = "c00lkidd4", id = "rbxassetid://84113601885842"},
+    {name = "c00lkidd5", id = "rbxassetid://83282320583623"},
+}
+
+skyState.sounds = {}
+skyState.soundConnections = {}
+skyState.soundIndex = 0
+skyState.currentSound = nil
+
+-- Buat lima Sound Shedletsky.
+for index, info in ipairs(shedletskyTracks) do
+    local track = Instance.new("Sound")
+
+    track.Name = "SX_SkeletonSky_" .. info.name
+    track.SoundId = info.id
+    track.Volume = 10
+    track.PlaybackSpeed = 1
+    track.Looped = false
+    track.Parent = SoundService
+
+    -- Distortion effects seperti pada referensi.
+    for effectIndex = 1, 3 do
+        local distortion = Instance.new("DistortionSoundEffect")
+        distortion.Name = "SX_ShedletskyDistortion_" .. effectIndex
+        distortion.Parent = track
+    end
+
+    skyState.sounds[index] = track
+end
+
+-- Spooky ambience sebagai Sound keenam.
+local spooky = Instance.new("Sound")
+spooky.Name = "SX_SkeletonSky_Spooky"
+spooky.SoundId = "rbxassetid://174270407"
+spooky.Volume = 10
+spooky.Looped = true
+spooky.Parent = SoundService
+
+skyState.sound = spooky
+
+pcall(function()
+    spooky:Play()
+end)
+
+-- Putar lima lagu secara berurutan.
+local function playNextShedletskyTrack()
+    if not alive
+        or not skyState.enabled
+        or skyState.generation ~= generation then
+        return
+    end
+
+    local totalTracks = #skyState.sounds
+    if totalTracks == 0 then return end
+
+    skyState.soundIndex = (skyState.soundIndex % totalTracks) + 1
+
+    local track = skyState.sounds[skyState.soundIndex]
+    if not track or not track.Parent then return end
+
+    skyState.currentSound = track
+
+    local ok, err = pcall(function()
+        track:Play()
+    end)
+
+    if not ok then
+        warn("[SKELETON SKY] Audio gagal diputar: " .. tostring(err))
+    end
+end
+
+-- Sambungkan event Ended setiap lagu.
+for _, track in ipairs(skyState.sounds) do
+    local connection = track.Ended:Connect(function()
+        if skyState.currentSound ~= track then return end
+
+        if skyState.enabled
+            and skyState.generation == generation then
+            task.defer(playNextShedletskyTrack)
+        end
+    end)
+
+    table.insert(skyState.soundConnections, connection)
+end
+
+-- Mulai lagu pertama.
+playNextShedletskyTrack()
+
+            -- Satu loop aktif saja.
+            task.spawn(function()
+                local index = 1
+
+                while alive
+                    and skyState.enabled
+                    and skyState.generation == generation do
+
+                    if not skyState.sky or not skyState.sky.Parent then
+                        break
+                    end
+
+                    applySkyImage(skyState.sky, images[index])
+
+                    index = (index % #images) + 1
+
+                    task.wait(0.15)
+                end
+
+                if skyState.generation == generation and skyState.enabled then
+                    SXState.setSkeletonSkyEnabled(false, true)
+                end
+            end)
+
+        else
+            -- STOP ANIMATION
+            skyState.enabled = false
+            skyState.generation += 1
+
+            -- STOP WARNING COLOR EFFECT
+if skyState.warningTween then
+    pcall(function()
+        skyState.warningTween:Cancel()
+    end)
+
+    skyState.warningTween = nil
+end
+
+if skyState.warningEffect then
+    pcall(function()
+        skyState.warningEffect:Destroy()
+    end)
+
+    skyState.warningEffect = nil
+end
+
+            -- Hentikan sound milik Skeleton Sky saja.
+-- ============================================================
+-- STOP ALL SKELETON SKY AUDIO
+-- ============================================================
+
+-- Putuskan semua koneksi Ended.
+for _, connection in ipairs(skyState.soundConnections or {}) do
+    pcall(function()
+        connection:Disconnect()
+    end)
+end
+
+table.clear(skyState.soundConnections)
+
+-- Hentikan dan hapus lima audio Shedletsky.
+for _, track in ipairs(skyState.sounds or {}) do
+    pcall(function()
+        track:Stop()
+        track:Destroy()
+    end)
+end
+
+table.clear(skyState.sounds)
+
+-- Hentikan Spooky ambience.
+if skyState.sound then
+    pcall(function()
+        skyState.sound:Stop()
+        skyState.sound:Destroy()
+    end)
+
+    skyState.sound = nil
+end
+
+skyState.currentSound = nil
+skyState.soundIndex = 0
+
+            -- Pulihkan Skybox sebelumnya.
+            local sky = skyState.sky
+
+            if sky and sky.Parent then
+                if skyState.createdSky then
+                    sky:Destroy()
+                elseif skyState.previous then
+                    for _, face in ipairs(faces) do
+                        pcall(function()
+                            sky[face] = skyState.previous[face]
+                        end)
+                    end
+                end
+            end
+
+            skyState.sky = nil
+            skyState.previous = nil
+            skyState.createdSky = false
+        end
+
+        if not silent and type(notify) == "function" then
+            notify(
+                enabled and "SKELETON SKY ON." or "SKELETON SKY OFF.",
+                "success"
+            )
+        end
+
+        return skyState.enabled
+    end
+
+    SXState.toggleSkeletonSky = function()
+        return SXState.setSkeletonSkyEnabled(not skyState.enabled)
+    end
+end)()
+
+-- ============================================================
+-- [END SKELETON SKY SYSTEM]
+-- ============================================================
+
 _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 	local playerDisplayName = (LocalPlayer and (LocalPlayer.DisplayName or LocalPlayer.Name)) or "PLAYER"
 	local playerName = (LocalPlayer and LocalPlayer.Name) or "PLAYER"
@@ -34585,12 +37167,19 @@ _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 		}
 	elseif tabName == "EXE" then
 		return {
+            {title = "AUTO SETUP", description = SXState.sxuAutoStatus(), buttonText = SXState.sxuAuto.ready and "READY" or (SXState.sxuAuto.running and "WAIT" or "SETUP"), callback = function()
+                            if SXState.sxuAuto.running then SXState.sxuAutoCancel() else SXState.sxuAutoSetup(false) end
+                        end},
+			{title = "BACKDOOR INJECT", description = "Scan remote eksekusi manual. Status: " .. (SXState.bd.ok and "TERPASANG" or "BELUM"), buttonText = "INJECT", callback = function() SXState.bdAttach() end},
+			{title = "PASANG BACKDOOR", description = "Buat remote SectorX_Backdoor + salin server code.", buttonText = "INSTALL", callback = function() SXState.bdInstall() end},
+            {title = "REMOTE LAB", description = "Cari remote otomatis, tangkap payload, edit, lalu FIRE.", buttonText = "OPEN", callback = function() SXState.sxuOpenLab() end},
             {title = "FLY NOCLIP", description = "Tembus tembok & objek saat jalan atau terbang.", buttonText = "RUN", callback = function() SXState.toggleNoclip() end},
 			{title = "COPY MAP (SERVER SIDE)", description = "Save RBXL + Terrain + Script langsung.", buttonText = "RUN", callback = function() launchCopyMap(); notify("COPY MAP TOGGLED.", "success") end},
 			{title = "SPAM REMOTE", description = "Scan & Call Remote (Obsidian).", buttonText = "RUN", callback = function() launchRemoteControl(); notify("REMOTE CONTROL TOGGLED.", "success") end},
 			{title = "SPAM CHAT", description = "Kirim pesan & import list chat (0s).", buttonText = "RUN", callback = function() launchChatPanel(); notify("CHAT PANEL TOGGLED.", "success") end},
 			{title = "SPAM DONATE", description = "Scan DevProduct, GamePass & auto-cari remote beli.", buttonText = "RUN", callback = function() launchDonationPanel(); notify("DONATION PANEL TOGGLED.", "success") end},
 			{title = "MAGNET PART", description = "Tarik & orbitkan part + lepas ayunan.", buttonText = "RUN", callback = function() launchMagnetPart(); notify("MAGNET PART TOGGLED.", "success") end},
+            {title = "SKELETON SKY", description = SXState.skeletonSky.enabled and "ACTIVE • Animated Skybox + Spooky Sound." or "OFF • Animated Skybox + Spooky Sound.", buttonText = SXState.skeletonSky.enabled and "STOP" or "RUN", callback = function() SXState.toggleSkeletonSky(); if alive and currentTab == "EXE" then renderPage("EXE") end end},
 			{title = "SPECTATE/TP", description = "TP/Spectate, Waypoint, Server Hop, World, FPS Boost & Remote Spy.", buttonText = "RUN", callback = function() launchUtilityPanel(); notify("UTILITY PANEL TOGGLED.", "success") end},
 			{title = "LASER & SPIN", description = "Laser kepala, glitch & spin badan.", buttonText = "RUN", callback = function() if _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu then _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu() end end},
 			{title = "FLING PLAYER", description = "Fling via unanchored parts.", buttonText = "RUN", callback = function() launchFlingGui(); notify("FLING GUI TOGGLED.", "success") end},
@@ -34614,6 +37203,26 @@ _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 			{title = "INF HIGH JUMP", description = "Loncat tinggi tak terbatas di udara.", buttonText = "RUN", callback = function() SXState.toggleInfHighJump() end},
 			{title = "FPP COMBAT", description = "ESP, Chams, Aimlock (Hotkey: P).", buttonText = "RUN", callback = function() launchFPP(); notify("FPP TOGGLED (P).", "success") end},
 		}
+        elseif tabName == "SERVER" then
+		local T = SXState.sxuServerTools()
+		return {
+            {title = "AUTO SETUP", description = SXState.sxuAutoStatus(), buttonText = SXState.sxuAuto.ready and "READY" or (SXState.sxuAuto.running and "WAIT" or "SETUP"), callback = function()
+				if SXState.sxuAuto.running then SXState.sxuAutoCancel() else SXState.sxuAutoSetup(false) end
+			end},
+			{title = "CONSOLE", description = "Panel eksekusi server-side penuh.", buttonText = "OPEN", callback = function() SXState.sxuOpenConsole() end},
+			{title = "SERVER GOD ALL", description = "MaxHealth 9e9 ke semua pemain lewat server.", buttonText = "RUN", callback = function() T.godAll() end},
+			{title = "SERVER KILL ALL", description = "Set Health 0 ke semua humanoid.", buttonText = "RUN", callback = function() T.killAll() end},
+			{title = "SERVER RESPAWN ALL", description = "LoadCharacter ulang semua pemain.", buttonText = "RUN", callback = function() T.respawnAll() end},
+			{title = "SERVER ESP", description = "Highlight semua karakter dari sisi server.", buttonText = "RUN", callback = function() T.serverEsp() end},
+			{title = "SERVER ESP OFF", description = "Cabut highlight server.", buttonText = "RUN", callback = function() T.unEsp() end},
+			{title = "SET TIME 14:00", description = "Atur ClockTime lewat server.", buttonText = "RUN", callback = function() T.setTime(14) end},
+            {title = "UNLOCK FPS", description = "setfpscap 240 di server.", buttonText = "RUN", callback = function() T.unlockFps() end},
+            {title = "SKY SKELLY NIGHT", description = "Langit gelap ungu + bintang, dikirim lewat server.", buttonText = "SET", callback = function() SXState.sxuSkySet(1) end},
+            {title = "SKY BONE FOG", description = "Kabut putih tulang, jarak pandang dekat.", buttonText = "SET", callback = function() SXState.sxuSkySet(2) end},
+            {title = "SKY VOID", description = "Hitam total, bintang penuh, kabut rapat.", buttonText = "SET", callback = function() SXState.sxuSkySet(3) end},
+            {title = "SKY NEON BONE", description = "Ungu neon terang, kabut lebar.", buttonText = "SET", callback = function() SXState.sxuSkySet(4) end},
+            {title = "SKY OFF", description = "Kembalikan Lighting ke kondisi awal server.", buttonText = "OFF", callback = function() SXState.sxuSkyOff() end},
+            }
 	elseif tabName == "SETTINGS" then
 		return {
 			{title = "THEME", description = COLORS.name, buttonText = currentThemeKey == "SHINY" and "OBSIDIAN" or "SHINY", callback = function() applyTheme(currentThemeKey == "SHINY" and "BLACK" or "SHINY"); updateNavSelection() end},
@@ -35215,6 +37824,11 @@ playerCopyIdTextBox.FocusLost:Connect(function()
     playerCopyIdButton.Visible = true
 end)
 
+-- Isolate Player Status in its own function stack frame.
+-- A do/end block still shares the bootstrap chunk local-register pool.
+-- This nested initializer gives the feature an independent Luau register frame.
+-- coroutine.wrap invokes it immediately, preserving the original setup order.
+coroutine.wrap(function()
 local playerStatusRunning = false
 local playerStatusFpsConnection = nil
 local playerStatusViewportConnection = nil
@@ -35439,7 +38053,7 @@ local function showPlayerStatusWidget()
     end
 end
 
-local function hidePlayerStatusWidget()
+SXState.hidePlayerStatusWidget = function()
     if not playerStatusPanel or not playerStatusPanel.Parent then return end
     stopPlayerStatusMotion()
     playerStatusPanel.Visible = false
@@ -35451,7 +38065,7 @@ setPlayerStatusMenuVisibility = function(visible)
     if visible then
         showPlayerStatusWidget()
     else
-        hidePlayerStatusWidget()
+        SXState.hidePlayerStatusWidget()
     end
 end
 
@@ -35474,6 +38088,7 @@ SXState.playerStatusCleanup = function()
 end
 
 updatePlayerStatusLayout(false)
+end)() -- Isolated Player Status initializer (synchronous)
 
 -- Player Status intentionally has no Card3DTilt controller. It remains a
 -- lightweight 2D card on the existing CoreGui SurfaceRoot, preserving the
@@ -35940,10 +38555,12 @@ bindClick(startButton, function()
 		end
 		if type(SXState.setMusicBarVisible) == "function" then SXState.setMusicBarVisible(true) end
 		if type(SXState.loadMusicTrack) == "function" then SXState.loadMusicTrack(1, true) end
-		if mainWindow and mainWindow.Visible and not windowHidden and not minimized then
-			showPlayerStatusWidget()
-		else
-			hidePlayerStatusWidget()
+		-- Player Status lives inside its isolated initializer. Use the outer
+		-- visibility bridge instead of calling its private local function here.
+		if type(setPlayerStatusMenuVisibility) == "function" then
+			setPlayerStatusMenuVisibility(mainWindow and mainWindow.Visible and not windowHidden and not minimized)
+		elseif type(SXState.hidePlayerStatusWidget) == "function" then
+			SXState.hidePlayerStatusWidget()
 		end
 		if type(notify) == "function" then notify("ALDYBEEE SECTOR X SIAP.", "success") end
 	end)
