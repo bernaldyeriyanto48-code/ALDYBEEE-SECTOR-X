@@ -1961,6 +1961,11 @@ local function runPanicCleanup()
         pcall(SXState.setSkeletonSkyEnabled, false, true)
     end
 
+    if type(SXState.antiBanVoiceRestore) == "function" then pcall(SXState.antiBanVoiceRestore) end
+    if type(SXState.adonisBypassRestore) == "function" then pcall(SXState.adonisBypassRestore) end
+    if type(SXState.antiRubberbandRestore) == "function" then pcall(SXState.antiRubberbandRestore) end
+    if type(SXState.flySafeRestore) == "function" then pcall(SXState.flySafeRestore) end
+
 	for i = #securityConnections, 1, -1 do
 		local conn = securityConnections[i]
 
@@ -2299,9 +2304,164 @@ end
 --[[ ALDYBEEE DEX | Adapted from BOXLEGENDARY/Dex v5.0.2 ]]
 
 
+-- ==================== [ALDY SECTOR X - DEX QUICK LAUNCH OVERLAY] ====================
+-- Lightweight right-side loading shell. It is removed after the actual DEX
+-- Explorer and Properties windows are mounted; it never replaces those windows.
+SXState.showDexQuickLaunch = function()
+    local existing = SXState.dexQuickLaunchRoot
+    if existing and existing.Parent then return existing end
+
+    local root = sxCreateSurfaceRoot("SectorX_DexQuickStart", 960)
+    if not root then return nil end
+    SXState.dexQuickLaunchRoot = root
+
+    local camera = Workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+    local panelWidth = math.clamp(math.floor(viewport.X * 0.24), 260, 340)
+
+    local panel = Instance.new("Frame")
+    panel.Name = "DexQuickLaunchPanel"
+    panel.AnchorPoint = Vector2.new(1, 0)
+    panel.Position = UDim2.new(1, -12, 0, 12)
+    panel.Size = UDim2.new(0, panelWidth, 1, -24)
+    panel.BackgroundColor3 = Color3.fromRGB(20, 23, 29)
+    panel.BackgroundTransparency = 0.06
+    panel.BorderSizePixel = 0
+    panel.Active = false
+    panel.ZIndex = 2
+    panel.Parent = root
+
+    local panelCorner = Instance.new("UICorner")
+    panelCorner.CornerRadius = UDim.new(0, 8)
+    panelCorner.Parent = panel
+
+    local panelStroke = Instance.new("UIStroke")
+    panelStroke.Color = Color3.fromRGB(45, 178, 245)
+    panelStroke.Thickness = 1.35
+    panelStroke.Transparency = 0.22
+    panelStroke.Parent = panel
+
+    local header = Instance.new("Frame")
+    header.Name = "Header"
+    header.Position = UDim2.fromOffset(14, 12)
+    header.Size = UDim2.new(1, -28, 0, 58)
+    header.BackgroundTransparency = 1
+    header.ZIndex = 3
+    header.Parent = panel
+
+    local title = Instance.new("TextLabel")
+    title.Name = "Title"
+    title.BackgroundTransparency = 1
+    title.Size = UDim2.new(1, 0, 0, 25)
+    title.Font = Enum.Font.GothamBold
+    title.Text = "ALDYBEEE DEX EXPLORER"
+    title.TextColor3 = Color3.fromRGB(90, 205, 255)
+    title.TextSize = 17
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.ZIndex = 4
+    title.Parent = header
+
+    local subtitle = Instance.new("TextLabel")
+    subtitle.Name = "Subtitle"
+    subtitle.BackgroundTransparency = 1
+    subtitle.Position = UDim2.fromOffset(0, 28)
+    subtitle.Size = UDim2.new(1, 0, 0, 18)
+    subtitle.Font = Enum.Font.Gotham
+    subtitle.Text = "Preparing Explorer and Properties..."
+    subtitle.TextColor3 = Color3.fromRGB(190, 199, 211)
+    subtitle.TextSize = 11
+    subtitle.TextXAlignment = Enum.TextXAlignment.Left
+    subtitle.TextTruncate = Enum.TextTruncate.AtEnd
+    subtitle.ZIndex = 4
+    subtitle.Parent = header
+
+    local progressTrack = Instance.new("Frame")
+    progressTrack.Name = "ProgressTrack"
+    progressTrack.Position = UDim2.fromOffset(14, 78)
+    progressTrack.Size = UDim2.new(1, -28, 0, 5)
+    progressTrack.BackgroundColor3 = Color3.fromRGB(48, 57, 69)
+    progressTrack.BorderSizePixel = 0
+    progressTrack.ZIndex = 3
+    progressTrack.Parent = panel
+
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(1, 0)
+    trackCorner.Parent = progressTrack
+
+    local progressFill = Instance.new("Frame")
+    progressFill.Name = "ProgressFill"
+    progressFill.Size = UDim2.fromScale(0.04, 1)
+    progressFill.BackgroundColor3 = Color3.fromRGB(47, 190, 255)
+    progressFill.BorderSizePixel = 0
+    progressFill.ZIndex = 4
+    progressFill.Parent = progressTrack
+
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(1, 0)
+    fillCorner.Parent = progressFill
+
+    local section = Instance.new("TextLabel")
+    section.Name = "Section"
+    section.BackgroundTransparency = 1
+    section.Position = UDim2.fromOffset(14, 98)
+    section.Size = UDim2.new(1, -28, 0, 22)
+    section.Font = Enum.Font.GothamBold
+    section.Text = "INSTANCE HIERARCHY"
+    section.TextColor3 = Color3.fromRGB(228, 234, 242)
+    section.TextSize = 11
+    section.TextXAlignment = Enum.TextXAlignment.Left
+    section.ZIndex = 3
+    section.Parent = panel
+
+    local hint = Instance.new("TextLabel")
+    hint.Name = "Hint"
+    hint.BackgroundTransparency = 1
+    hint.Position = UDim2.fromOffset(14, 126)
+    hint.Size = UDim2.new(1, -28, 0, 42)
+    hint.Font = Enum.Font.Gotham
+    hint.Text = "Loading Roblox API metadata and building the Explorer tree. The panel will switch to the live DEX windows automatically."
+    hint.TextColor3 = Color3.fromRGB(158, 171, 188)
+    hint.TextSize = 11
+    hint.TextWrapped = true
+    hint.TextXAlignment = Enum.TextXAlignment.Left
+    hint.TextYAlignment = Enum.TextYAlignment.Top
+    hint.ZIndex = 3
+    hint.Parent = panel
+
+    SXState.dexQuickLaunchStatus = subtitle
+    SXState.dexQuickLaunchProgress = progressFill
+    SXState.dexQuickLaunchHint = hint
+    return root
+end
+
+SXState.updateDexQuickLaunch = function(statusText, progress, errorText)
+    local root = SXState.dexQuickLaunchRoot
+    if not root or not root.Parent then return end
+    local status = SXState.dexQuickLaunchStatus
+    local fill = SXState.dexQuickLaunchProgress
+    local hint = SXState.dexQuickLaunchHint
+    if status and status.Parent and statusText then status.Text = tostring(statusText) end
+    if fill and fill.Parent and progress ~= nil then
+        fill.Size = UDim2.fromScale(math.clamp(tonumber(progress) or 0, 0.02, 1), 1)
+    end
+    if hint and hint.Parent and errorText then
+        hint.Text = tostring(errorText)
+        hint.TextColor3 = Color3.fromRGB(255, 145, 145)
+    end
+end
+
+SXState.clearDexQuickLaunch = function()
+    local root = SXState.dexQuickLaunchRoot
+    SXState.dexQuickLaunchRoot = nil
+    SXState.dexQuickLaunchStatus = nil
+    SXState.dexQuickLaunchProgress = nil
+    SXState.dexQuickLaunchHint = nil
+    if root and root.Parent then pcall(function() root:Destroy() end) end
+end
+
 -- ==================== [ALDY SECTOR X - ALDYBEEE DEX / EXPLORER / PROPERTIES / NOTEPAD SOURCE EDITOR] ====================
 local function launchAldybeeeDex()
-	local DEX_BUILD_TAG = "ALDYBEEE_MAXIMAL_DEX_INPUT_RESTORED_V14_20261224_01"
+	local DEX_BUILD_TAG = "ALDYBEEE_DEX_POTASSIUM_SERVER_VIEW_FIX_10"
 
 	-- DEX and Sector X share the CoreGui SurfaceRoot registry. Keep ownership
 	-- explicit so DEX startup/shutdown never deletes the Sector X main surface.
@@ -3222,6 +3382,34 @@ local function launchAldybeeeDex()
 
 							Explorer.MiscIcons:DisplayExplorerIcons(entry.Indent.Icon, obj.ClassName)
 
+                            local originalIcon = entry.Indent:FindFirstChild("Icon")
+                            local customIcon = entry.Indent:FindFirstChild("SX_ScreenGuiCustomIcon")
+
+                            if originalIcon then
+                                if not customIcon then
+                                    customIcon = Instance.new("ImageLabel")
+                                    customIcon.Name = "SX_ScreenGuiCustomIcon"
+                                    customIcon.BackgroundTransparency = 1
+                                    customIcon.BorderSizePixel = 0
+                                    customIcon.Active = false
+                                    customIcon.Selectable = false
+                                    customIcon.ScaleType = Enum.ScaleType.Fit
+                                    customIcon.Image = "rbxassetid://107778885442699"
+
+                                    customIcon.AnchorPoint = originalIcon.AnchorPoint
+                                    customIcon.Position = originalIcon.Position
+                                    customIcon.Size = originalIcon.Size
+                                    customIcon.ZIndex = originalIcon.ZIndex + 1
+
+                                    customIcon.Parent = entry.Indent
+                                end
+
+                                local isScreenGui = obj:IsA("ScreenGui")
+
+                                originalIcon.Visible = not isScreenGui
+                                customIcon.Visible = isScreenGui
+                            end
+
 							if selection.Map[node] then
 								entry.Indent.BackgroundColor3 = Settings.Theme.ListSelection
 								entry.Indent.BorderSizePixel = 0
@@ -3409,11 +3597,99 @@ local function launchAldybeeeDex()
 					context.MaxHeight = (absoluteSize.Y <= 600 and (absoluteSize.Y - 40)) or nil
 					context:Clear()
 
-					local sList = selection.List
-					local sMap = selection.Map
-					local emptyClipboard = #clipboard == 0
-					local presentClasses = {}
-					local apiClasses = API.Classes
+                    local sList = selection.List
+                    local sMap = selection.Map
+                    local emptyClipboard = #clipboard == 0
+                    local presentClasses = {}
+
+                    -- API metadata mungkin belum tersedia.
+                    local apiClasses = (
+                        API
+                        and type(API.Classes) == "table"
+                    ) and API.Classes or {}
+
+                    -- Fallback class inheritance tanpa bergantung pada API metadata.
+                    local fallbackClasses = {
+                        "BasePart",
+                        "Model",
+                        "Tween",
+                        "Animation",
+                        "TouchTransmitter",
+                        "ClickDetector",
+                        "ProximityPrompt",
+                        "RemoteEvent",
+                        "RemoteFunction",
+                        "UnreliableRemoteEvent",
+                        "BindableEvent",
+                        "BindableFunction",
+                        "Player",
+                        "Players",
+                        "LuaSourceContainer",
+                    }
+
+                    for i = 1, #sList do
+                        local node = sList[i]
+                        local obj = node and node.Obj
+
+                        if obj then
+                            local class = node.Class
+
+                            if not class then
+                                local okClass, className = pcall(function()
+                                    return obj.ClassName
+                                end)
+
+                                class = okClass and className or "Instance"
+                                node.Class = class
+                            end
+
+                            -- Selalu daftarkan kelas langsung.
+                            presentClasses[class] = true
+
+                            -- Periksa metadata inheritance jika tersedia.
+                            local curClass = apiClasses[class]
+
+                            while curClass and curClass.Name do
+                                if presentClasses[curClass.Name] then
+                                    break
+                                end
+
+                                presentClasses[curClass.Name] = true
+                                curClass = curClass.Superclass
+                            end
+
+                            -- Fallback menggunakan Instance:IsA().
+                            for j = 1, #fallbackClasses do
+                                local parentClass = fallbackClasses[j]
+
+                                local okIsA, isA = pcall(function()
+                                    return obj:IsA(parentClass)
+                                end)
+
+                                if okIsA and isA then
+                                    presentClasses[parentClass] = true
+                                end
+                            end
+
+                            -- Pemeriksaan source script dibuat aman.
+                            if obj:IsA("LuaSourceContainer") then
+                                local checker = env and env.isViableDecompileScript
+                                local viable = false
+
+                                if type(checker) == "function" then
+                                    local okCheck, result = pcall(checker, obj)
+                                    viable = okCheck and result == true
+                                end
+
+                                presentClasses.isViableDecompileScript =
+                                    presentClasses.isViableDecompileScript == true or viable
+                            end
+                        end
+                    end
+
+                    if presentClasses.isViableDecompileScript == nil then
+                        presentClasses.isViableDecompileScript = false
+                    end
 
 					for i = 1, #sList do
 						local node = sList[i]
@@ -5303,119 +5579,29 @@ return search]==]
 					end
 				end
 
-                -- ==================== SERVER VIEW (ServerScriptService / ServerStorage) ====================
-				-- ServerScriptService dan ServerStorage tidak pernah direplikasi ke client,
-				-- jadi node service-nya selalu kosong dan panahnya tidak muncul. Objek
-				-- aslinya tetap ada di memori dengan Parent == nil. Kita tempel sebagai
-				-- child virtual supaya bisa dibuka, di-search, di-decompile dan di-save.
-				Explorer.ServerViewLimit = 2500
+-- ============================================================
+-- SERVER VIEW DISABLED
+-- Menghindari pemindaian server script dan deep scan otomatis.
+-- ============================================================
 
-				local function isOwnUi(obj)
-					if obj:IsA("SurfaceGui") or obj:IsA("Camera") then return true end
-					local n = obj.Name
-					return string.find(n, "ALDYBEEE", 1, true) ~= nil
-						or string.find(n, "SX_", 1, true) ~= nil
-				end
+Explorer.ServerViewStats = nil
+Explorer.ServerViewInit = true
 
-				local function dropVirtualChildren(par)
-					for i = #par, 1, -1 do
-						local n = par[i]
-						if n.Virtual then
-							local function drop(node)
-								for j = 1, #node do drop(node[j]) end
-								nodes[node.Obj] = nil
-							end
-							drop(n)
-							table.remove(par, i)
-						end
-					end
-				end
+Explorer.BuildServerView = function()
+    return false
+end
 
-				local function attachVirtual(par, obj)
-					if nodes[obj] then return end
-					local node = {Obj = obj, Parent = par, Virtual = true}
-					nodes[obj] = node
-					par[#par+1] = node
-				end
+Explorer.RefreshServerView = function()
+    return false
+end
 
-				local function attachVirtualTree(par, root)
-					attachVirtual(par, root)
-					local rootNode = nodes[root]
-					if not rootNode then return end
-					local descs = getDescendants(root)
-					for i = 1, #descs do
-						local obj = descs[i]
-						local parNode = nodes[ffa(obj, "Instance")]
-						if parNode and not nodes[obj] then
-							local node = {Obj = obj, Parent = parNode, Virtual = true}
-							nodes[obj] = node
-							parNode[#parNode+1] = node
-						end
-					end
-				end
+Explorer.ProbeServerView = function()
+    return false
+end
 
-				Explorer.BuildServerView = function()
-					local sssNode = nodes[game.ServerScriptService]
-					local ssNode = nodes[game.ServerStorage]
-					if not sssNode or not ssNode then return end
-
-					dropVirtualChildren(sssNode)
-					dropVirtualChildren(ssNode)
-
-					local budget, count = Explorer.ServerViewLimit, 0
-
-					-- 1) Script server: semua script yang Parent-nya nil.
-					if env.getscripts then
-						local ok, scripts = pcall(env.getscripts)
-						if ok and scripts then
-							for i = 1, #scripts do
-								local scr = scripts[i]
-								if typeof(scr) == "Instance" and scr.Parent == nil then
-									attachVirtualTree(sssNode, scr)
-									count += 1
-									if count >= budget then break end
-								end
-							end
-						end
-					end
-
-					-- 2) Instance yatim non-script: di sinilah isi ServerStorage nyangkut.
-					if env.getnilinstances then
-						local ok, nils = pcall(env.getnilinstances)
-						if ok and nils then
-							for i = 1, #nils do
-								local obj = nils[i]
-								if typeof(obj) == "Instance" and obj.Parent == nil
-									and not obj:IsA("LuaSourceContainer") and not isOwnUi(obj) then
-									attachVirtualTree(ssNode, obj)
-									count += 1
-									if count >= budget then break end
-								end
-							end
-						end
-					end
-
-					if not Explorer.ServerViewInit then
-						Explorer.ServerViewInit = true
-						expanded[sssNode] = true
-						expanded[ssNode] = true
-					end
-
-					Explorer.Update()
-					Explorer.Refresh()
-				end
-
-				task.defer(function()
-					pcall(Explorer.BuildServerView)
-					task.spawn(function()
-						while true do
-							task.wait(6)
-							if not nodes[game] then return end
-							pcall(Explorer.BuildServerView)
-						end
-					end)
-				end)
-				-- ======================================================================================
+Explorer.ClearServerView = function()
+    return false
+end
 
 				return Explorer
 			end
@@ -8672,7 +8858,7 @@ return search]==]
 						window.OnActivate:Fire()
 					end
 
-					static.ToggleSide = function(name)
+					static.ToggleSide = function(name, noTween)
 						local side = (name == "left" and leftSide or rightSide)
 						side.Hidden = not side.Hidden
 						for i,v in pairs(side.Windows) do
@@ -8682,10 +8868,10 @@ return search]==]
 								v.OnActivate:Fire()
 							end
 						end
-						updateWindows()
+						updateWindows(noTween)
 					end
 
-					static.SetSideVisible = function(s,vis)
+					static.SetSideVisible = function(s,vis,noTween)
 						local side = (type(s) == "table" and s) or (s == "left" and leftSide or rightSide)
 						side.Hidden = not vis
 						for i,v in pairs(side.Windows) do
@@ -8695,7 +8881,7 @@ return search]==]
 								v.OnActivate:Fire()
 							end
 						end
-						updateWindows()
+						updateWindows(noTween)
 					end
 
 					static.Init = function()
@@ -13241,16 +13427,243 @@ return search]==]
 				local Notepad = {}
 				local window, codeFrame
 
-				Notepad.Init = function()
-					window = Lib.Window.new()
-					window:SetTitle("ALDYBEEE Notepad")
-					window:Resize(760, 560)
-					window.MinX, window.MinY = 460, 300
-					window:SetResizable(true)
-					window:SetResizableInternal(true)
-					window.GuiElems.Main.AnchorPoint = Vector2.new(0.5, 0.5)
-					window.GuiElems.Main.Position = UDim2.new(0.5, 0, 0.5, 0)
-					Notepad.Window = window
+                Notepad.Init = function()
+                    window = Lib.Window.new()
+                    window:SetTitle("ALDYBEEE Notepad")
+                    window:Resize(760, 560)
+                    window.MinX, window.MinY = 460, 300
+
+                    local main = window.GuiElems.Main
+                    local topBar = window.GuiElems.TopBar
+                    local inputService = service.UserInputService
+
+                    -- Gunakan drag dan resize khusus Notepad.
+                    window.Draggable = false
+                    window:SetResizable(false)
+                    window:SetResizableInternal(false)
+
+                    -- Anchor kiri atas agar koordinat drag konsisten.
+                    main.AnchorPoint = Vector2.zero
+                    main.Position = UDim2.new(0.5, -380, 0.5, -280)
+
+                    Notepad.Window = window
+
+                    -- ========================================================
+                    -- NOTEPAD POINTER CONTROLLER
+                    -- Mouse + Touch | CoreGui SurfaceRoot compatible
+                    -- ========================================================
+
+                    local activePointerAction = nil
+
+                    local function stopNotepadPointerAction(expectedState)
+                        local state = activePointerAction
+                        if not state then return end
+                        if expectedState and state ~= expectedState then return end
+
+                        activePointerAction = nil
+
+                        if state.moveConnection then
+                            state.moveConnection:Disconnect()
+                        end
+
+                        if state.endConnection then
+                            state.endConnection:Disconnect()
+                        end
+                    end
+
+                    local function beginNotepadPointerAction(input, resizeMode)
+                        local parent = main.Parent
+                        if not parent or activePointerAction then return end
+
+                        local inputType = input.UserInputType
+                        if inputType ~= Enum.UserInputType.MouseButton1
+                            and inputType ~= Enum.UserInputType.Touch then
+                            return
+                        end
+
+                        local parentPosition = parent.AbsolutePosition
+                        local mainPosition = main.AbsolutePosition
+
+                        local state = {
+                            inputType = inputType,
+                            startPointer = sxGetSurfacePointerPosition(input),
+                            startLeft = mainPosition.X - parentPosition.X,
+                            startTop = mainPosition.Y - parentPosition.Y,
+                            startSize = main.AbsoluteSize,
+                            resizeMode = resizeMode,
+                            parent = parent,
+                        }
+
+                        activePointerAction = state
+
+                        state.moveConnection = inputService.InputChanged:Connect(function(changed)
+                            if activePointerAction ~= state then return end
+
+                            local validMovement =
+                                (state.inputType == Enum.UserInputType.MouseButton1
+                                    and changed.UserInputType == Enum.UserInputType.MouseMovement)
+                                or
+                                (state.inputType == Enum.UserInputType.Touch
+                                    and changed.UserInputType == Enum.UserInputType.Touch)
+
+                            if not validMovement then return end
+                            if not main.Parent or main.Parent ~= state.parent then
+                                stopNotepadPointerAction(state)
+                                return
+                            end
+
+                            local pointer = sxGetSurfacePointerPosition(changed)
+                            local delta = pointer - state.startPointer
+                            local parentSize = state.parent.AbsoluteSize
+
+                            if state.resizeMode then
+                                -- Resize hanya dari pojok kanan bawah.
+                                local maxWidth = math.max(1, parentSize.X - state.startLeft - 12)
+                                local maxHeight = math.max(1, parentSize.Y - state.startTop - 12)
+
+                                local minWidth = math.min(window.MinX or 460, maxWidth)
+                                local minHeight = math.min(window.MinY or 300, maxHeight)
+
+                                local newWidth = math.clamp(
+                                    state.startSize.X + delta.X,
+                                    minWidth,
+                                    maxWidth
+                                )
+
+                                local newHeight = math.clamp(
+                                    state.startSize.Y + delta.Y,
+                                    minHeight,
+                                    maxHeight
+                                )
+
+                                main.Size = UDim2.fromOffset(newWidth, newHeight)
+
+                                window.SizeX = newWidth
+                                window.SizeY = newHeight
+                                window.PosX = state.startLeft
+                                window.PosY = state.startTop
+                            else
+                                -- Drag header dengan batas viewport.
+                                local maxLeft = math.max(0, parentSize.X - state.startSize.X)
+                                local maxTop = math.max(0, parentSize.Y - state.startSize.Y)
+
+                                local newLeft = math.clamp(
+                                    state.startLeft + delta.X,
+                                    0,
+                                    maxLeft
+                                )
+
+                                local newTop = math.clamp(
+                                    state.startTop + delta.Y,
+                                    0,
+                                    maxTop
+                                )
+
+                                main.Position = UDim2.fromOffset(newLeft, newTop)
+
+                                window.PosX = newLeft
+                                window.PosY = newTop
+                            end
+                        end)
+
+                        state.endConnection = inputService.InputEnded:Connect(function(ended)
+                            local released =
+                                (state.inputType == Enum.UserInputType.MouseButton1
+                                    and ended.UserInputType == Enum.UserInputType.MouseButton1)
+                                or
+                                (state.inputType == Enum.UserInputType.Touch
+                                    and ended.UserInputType == Enum.UserInputType.Touch)
+
+                            if released then
+                                stopNotepadPointerAction(state)
+                            end
+                        end)
+                    end
+
+                    -- ========================================================
+                    -- RESPONSIVE WINDOW BOUNDS
+                    -- ========================================================
+
+                    local function fitNotepadToViewport()
+                        local parent = main.Parent
+                        if not parent then return end
+
+                        local parentSize = parent.AbsoluteSize
+                        if parentSize.X <= 0 or parentSize.Y <= 0 then return end
+
+                        local maxWidth = math.max(1, parentSize.X - 24)
+                        local maxHeight = math.max(1, parentSize.Y - 24)
+
+                        local width = math.min(
+                            main.AbsoluteSize.X > 0 and main.AbsoluteSize.X or window.SizeX,
+                            maxWidth
+                        )
+
+                        local height = math.min(
+                            main.AbsoluteSize.Y > 0 and main.AbsoluteSize.Y or window.SizeY,
+                            maxHeight
+                        )
+
+                        local parentPosition = parent.AbsolutePosition
+                        local absolutePosition = main.AbsolutePosition
+
+                        local left = math.clamp(
+                            absolutePosition.X - parentPosition.X,
+                            0,
+                            math.max(0, parentSize.X - width)
+                        )
+
+                        local top = math.clamp(
+                            absolutePosition.Y - parentPosition.Y,
+                            0,
+                            math.max(0, parentSize.Y - height)
+                        )
+
+                        main.Size = UDim2.fromOffset(width, height)
+                        main.Position = UDim2.fromOffset(left, top)
+
+                        window.SizeX = width
+                        window.SizeY = height
+                        window.PosX = left
+                        window.PosY = top
+                    end
+
+                    local parentSizeConnection =
+                        main.Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+                            task.defer(fitNotepadToViewport)
+                        end)
+
+                    task.defer(fitNotepadToViewport)
+
+                    -- ========================================================
+                    -- DRAG HANDLE PADA HEADER
+                    -- Tidak menutupi tombol Minimize dan Close.
+                    -- ========================================================
+
+                    local dragHandle = Instance.new("TextButton")
+                    dragHandle.Name = "SX_NotepadDragHandle"
+                    dragHandle.Position = UDim2.fromOffset(0, 0)
+                    dragHandle.Size = UDim2.new(1, -40, 1, 0)
+                    dragHandle.BackgroundTransparency = 1
+                    dragHandle.BorderSizePixel = 0
+                    dragHandle.Text = ""
+                    dragHandle.Active = true
+                    dragHandle.Selectable = false
+                    dragHandle.AutoButtonColor = false
+                    dragHandle.ZIndex = topBar.ZIndex + 10
+                    dragHandle.Parent = topBar
+
+                    dragHandle.InputBegan:Connect(function(input)
+                        beginNotepadPointerAction(input, false)
+                    end)
+
+                    main.Destroying:Connect(function()
+                        stopNotepadPointerAction()
+
+                        if parentSizeConnection then
+                            parentSizeConnection:Disconnect()
+                        end
+                    end)
 
 					local tabBar = Instance.new("ScrollingFrame", window.GuiElems.Content)
 					tabBar.Size = UDim2.new(1, -28, 0, 22)
@@ -13440,6 +13853,36 @@ return search]==]
 					local clearBtn = makeToolbarButton("ClearButton", "CLEAR", 5)
 					local executeBtn = makeToolbarButton("ExecuteButton", "EXECUTE", 6)
 
+                                        -- Sisakan ruang untuk tombol resize di sudut kanan bawah.
+                    executeBtn.Size = UDim2.new(1 / 6, -20, 0, 22)
+
+                    -- ========================================================
+                    -- NOTEPAD BOTTOM-RIGHT RESIZE HANDLE
+                    -- ========================================================
+
+                    local resizeGrip = Instance.new("TextButton")
+                    resizeGrip.Name = "SX_NotepadResizeGrip"
+                    resizeGrip.AnchorPoint = Vector2.new(1, 1)
+                    resizeGrip.Position = UDim2.new(1, -2, 1, -2)
+                    resizeGrip.Size = UDim2.fromOffset(20, 20)
+
+                    resizeGrip.BackgroundTransparency = 1
+                    resizeGrip.BorderSizePixel = 0
+                    resizeGrip.Text = "◢"
+                    resizeGrip.TextColor3 = Color3.fromRGB(95, 195, 255)
+                    resizeGrip.TextSize = 15
+                    resizeGrip.Font = Enum.Font.GothamBlack
+
+                    resizeGrip.Active = true
+                    resizeGrip.Selectable = false
+                    resizeGrip.AutoButtonColor = false
+                    resizeGrip.ZIndex = 50
+                    resizeGrip.Parent = main
+
+                    resizeGrip.InputBegan:Connect(function(input)
+                        beginNotepadPointerAction(input, true)
+                    end)
+
 					local function getActiveSource()
 						if not activeTab then return "" end
 						return activeTab.CodeFrame:GetText()
@@ -13569,8 +14012,9 @@ return search]==]
 							return nil
 						end
 
-						notepadWindow:SetResizable(true)
-						notepadWindow:SetResizableInternal(true)
+                        notepadWindow:SetResizable(false)
+                        notepadWindow:SetResizableInternal(false)
+                        notepadWindow.Draggable = false
 						notepadWindow:Show()
 						notepadWindow:Focus()
 
@@ -16933,22 +17377,28 @@ return search]==]
 			env.listfiles = listfiles
 			env.loadfile = loadfile
 			env.movefileas = movefileas
-			env.saveinstance = (function()
-				local Params = {
-					RepoURL = "https://raw.githubusercontent.com/BOXLEGENDARY/SaveInstance/main/",
-					SI = "saveinstance",
-				}
-				local saveinstance = loadstring(oldgame:HttpGet(Params.RepoURL .. Params.SI .. ".luau", true), Params.SI)()
+		-- SaveInstance is optional for Explorer's first view; download it on first use.
+		local saveinstanceImplementation = nil
+		local function getSaveInstanceImplementation()
+			if saveinstanceImplementation then return saveinstanceImplementation end
+			local repoURL = "https://raw.githubusercontent.com/BOXLEGENDARY/SaveInstance/main/"
+			local source = oldgame:HttpGet(repoURL .. "saveinstance.luau", true)
+			local loader = loadstring(source, "saveinstance")
+			if type(loader) ~= "function" then error("SaveInstance loader tidak tersedia") end
+			saveinstanceImplementation = loader()
+			if type(saveinstanceImplementation) ~= "function" then
+				error("SaveInstance module tidak mengembalikan function")
+			end
+			return saveinstanceImplementation
+		end
 
-				local function wrappedsaveinstance(obj, filepath, options)
-					options["FilePath"] = filepath
-					options["Object"] = obj
-					return saveinstance(options)
-				end
-
-				getgenv().saveinstance = wrappedsaveinstance
-				return wrappedsaveinstance
-			end)()
+		env.saveinstance = function(obj, filepath, options)
+			options = type(options) == "table" and options or {}
+			options["FilePath"] = filepath
+			options["Object"] = obj
+			return getSaveInstanceImplementation()(options)
+		end
+		pcall(function() getgenv().saveinstance = env.saveinstance end)
 
 			env.parsefile = function(name)
 				return tostring(name):gsub("[*\\?:<>|]+", ""):sub(1, 175)
@@ -16967,9 +17417,12 @@ return search]==]
 			env.hookfunction = hookfunction
 			env.hookmetamethod = hookmetamethod
 
-			-- other
-			pcall(function()
-				Main.LoadLuauDisassemble()
+			-- Optional decompiler fetch runs after DEX is ready, not during first paint.
+			task.spawn(function()
+				while _G.ALDYBEEE_DEX_LOADING do task.wait(0.2) end
+				if _G.ALDYBEEE_DEX_LOADED then
+					pcall(function() Main.LoadLuauDisassemble() end)
+				end
 			end)
 
 			local Decompiler = getgenv().decompile or decompile
@@ -17057,18 +17510,14 @@ return search]==]
 			env.setclipboard = setclipboard or toclipboard or set_clipboard or (Clipboard and Clipboard.set)
 			env.getclipboard = getclipboard or fromclipboard or get_clipboard or (Clipboard and Clipboard.get)
 			env.getnilinstances = getnilinstances or get_nil_instances
+            env.getscripts = getscripts or get_scripts
+            env.getrunningscripts = getrunningscripts or get_running_scripts
+            env.getgc = getgc
 			env.getloadedmodules = getloadedmodules
 
-			env.isViableDecompileScript = function(obj)
-				if obj:IsA("ModuleScript") then
-					return true
-				elseif obj:IsA("LocalScript") and (obj.RunContext == Enum.RunContext.Client or obj.RunContext == Enum.RunContext.Legacy) then
-					return true
-				elseif obj:IsA("Script") and obj.RunContext == Enum.RunContext.Client then
-					return true
-				end
-				return false
-			end
+            env.isViableDecompileScript = function(obj)
+                return typeof(obj) == "Instance" and obj:IsA("LuaSourceContainer")
+            end
 
 			if identifyexecutor then
 				Main.Executor = identifyexecutor()
@@ -17472,9 +17921,11 @@ return search]==]
 				SetProgress = function(text, progress)
 					introState.Status = tostring(text or introState.Status)
 					introState.Progress = math.clamp(tonumber(progress) or introState.Progress, 0, 1)
+					if SXState.updateDexQuickLaunch then SXState.updateDexQuickLaunch(introState.Status, introState.Progress) end
 				end,
 				SetError = function(text)
 					introState.Error = tostring(text or "Unknown DEX initialization error")
+					if SXState.updateDexQuickLaunch then SXState.updateDexQuickLaunch("DEX INITIALIZATION FAILED", 1, introState.Error) end
 					warn("[ALDYBEEE DEX] " .. introState.Error)
 				end,
 				Close = function() introState.Closed = true end,
@@ -17845,7 +18296,7 @@ return search]==]
 				-- Their own GUI scrolling remains active; the default Roblox camera
 				-- controller no longer zooms the world while either window is hovered.
 				bindDexExplorerWheelGuard(Explorer, Apps.Notepad)
-				Lib.DeferFunc(function() Lib.Window.ToggleSide("right") end)
+				Lib.Window.SetSideVisible("right", true, true)
 			end
 
 			local success, result = xpcall(initProcess, function(err)
@@ -17856,7 +18307,7 @@ return search]==]
 				_G.ALDYBEEE_DEX_LOADED = true
 				_G.ALDYBEEE_DEX_BUILD_TAG = DEX_BUILD_TAG
 				_G.ALDYBEEE_DEX_LOADING = nil
-				-- Done
+				if SXState.clearDexQuickLaunch then SXState.clearDexQuickLaunch() end
 				intro.SetProgress("Complete",1)
 				coroutine.wrap(function()
 					task.wait(1.25)
@@ -17870,6 +18321,7 @@ return search]==]
 				coroutine.wrap(function()
 					task.wait(4)
 					intro.Close()
+					if SXState.clearDexQuickLaunch then SXState.clearDexQuickLaunch() end
 				end)()
 			end
 		end
@@ -17941,7 +18393,7 @@ return search]==]
 	-- Simpan helper toggle & uninit ke global agar bisa dikontrol Sector X
 	_G.ALDYBEEE_DEX_TOGGLE = function()
 		if Lib and Lib.Window and Lib.Window.ToggleSide then
-			Lib.Window.ToggleSide("right")
+			Lib.Window.ToggleSide("right", true)
 		end
 	end
 	_G.ALDYBEEE_DEX_UNINIT = function()
@@ -33678,9 +34130,12 @@ bindClick(reopenButton, function() setWindowVisible(true) end)
 
 local NAV = {
     {name = "HOME", label = "", title = "HOME", image = "rbxthumb://type=Asset&id=170940874&w=420&h=420"},
-    {name = "EXE", label = "", title = "EXECUTION", image = "rbxthumb://type=Asset&id=10885640695&w=420&h=420"},
-    {name = "FPP", label = "", title = "FPP COMBAT", image = "rbxthumb://type=Asset&id=7992557371&w=420&h=420"},
-    {name = "SERVER", label = "", title = "SERVER SIDE", image = "rbxthumb://type=Asset&id=107474136823899&w=420&h=420"},
+    {name = "SERVER/CLIENT", label = "", title = "SERVER/CLIENT", image = "rbxthumb://type=Asset&id=7992557371&w=420&h=420"},
+    {name = "SAFETY", label = "", title = "SAFETY", image = "rbxthumb://type=Asset&id=11322093471&w=420&h=420"},
+    {name = "BACKDOOR INJECT", label = "", title = "BACKDOOR INJECT", image = "rbxthumb://type=Asset&id=13353741995&w=420&h=420"},
+    {name = "BYPASS", label = "", title = "BYPASS", image = "rbxthumb://type=Asset&id=2043839674&w=420&h=420"},
+    {name = "SCRIPTBLOX", label = "", title = "SCRIPTBLOX", image = "rbxthumb://type=Asset&id=107474136823899&w=420&h=420"},
+    {name = "TOOLS BACKDOOR", label = "", title = "TOOLS BACKDOOR", image = "rbxthumb://type=Asset&id=10885640695&w=420&h=420"},
     {name = "SETTINGS", label = "", title = "SETTINGS", image = "rbxthumb://type=Asset&id=7059346386&w=420&h=420"},
 }
 
@@ -35243,7 +35698,7 @@ SXState.sxuInject = function(silent)
 	SXState.sxuInjecting = true
 	local list = BD.scan(true)
 	SXState.sxuCandidates = list
-	local total = math.min(#list, 90)
+	local total = math.min(#list, tonumber(SXState.sxuScanLimit) or 90)
 
 	table.insert(BD.results, "> sisir " .. total .. " remote (dari " .. #list .. ")")
 	if not silent then notify("SISIR " .. total .. " REMOTE...", "success") end
@@ -35272,7 +35727,7 @@ SXState.sxuInject = function(silent)
 			table.insert(BD.results, "..." .. i .. "/" .. total)
 			if #BD.results > 60 then table.remove(BD.results, 1) end
 		end
-		task.wait(0.04)
+		task.wait(tonumber(SXState.sxuScanStep) or 0.04)
 	end
 
 	SXState.sxuInjecting = false
@@ -35777,7 +36232,7 @@ return "SKY OFF"
 ]==]
 
 SKY.applyLocal = function(p)
-	local LG = Lighting
+    local LG = game:GetService("Lighting")
 	if not SKY.store then
 		SKY.store = {
 			ClockTime = LG.ClockTime, Brightness = LG.Brightness,
@@ -36800,12 +37255,216 @@ sxuTrack(UserInputService.InputBegan:Connect(function(input, processed)
 	SXState.sxuOpenConsole()
 end))
 
--- BOOT OTOMATIS: AC langsung nyala, lalu auto setup backdoor
+do
+-- ==================== [SXU-7] SAFE SCAN — ANTI REMOTE JEBAKAN ====================
+SXState.sxuProbe = SXState.sxuProbe or {
+	active = false,
+	budget = 3,      -- 0 = pasif total, nggak nembak sama sekali
+	fired = 0,
+	skipped = 0,
+	touch = 0,
+	hooks = {},
+}
+local SP = SXState.sxuProbe
+
+SXState.sxuProbeKeywords = { "backdoor", "admin", "command", "cmd", "exec", "panel", "hook", "bd" }
+
+local function spResolve(name)
+	local sources = {
+		(function()
+			local g = rawget(_G, "getgenv") or getgenv
+			if type(g) == "function" then return g() end
+		end)(),
+		_G,
+		shared,
+		(function()
+			local f = rawget(_G, "getfenv") or getfenv
+			if type(f) == "function" then return f(0) end
+		end)(),
+		debug,
+	}
+	for _, src in ipairs(sources) do
+		if type(src) == "table" then
+			local v = rawget(src, name)
+			if type(v) == "function" then return v end
+		end
+	end
+	local ok, v = pcall(function() return _ENV[name] end)
+	if ok and type(v) == "function" then return v end
+	return nil
+end
+
+local function spRestore()
+	local hookFn = spResolve("hookfunction")
+	for i = #SP.hooks, 1, -1 do
+		local rec = SP.hooks[i]
+		SP.hooks[i] = nil
+		if rec and type(rec.target) == "function" and hookFn then
+			pcall(hookFn, rec.target, rec.original)
+		end
+	end
+end
+SXState.sxuProbeRestore = spRestore
+
+local function spInstall()
+	local hookFn = spResolve("hookfunction")
+	local plr = game:GetService("Players").LocalPlayer
+	if not hookFn or not plr then return false end
+	if #SP.hooks > 0 then return true end
+
+	local holder = plr:FindFirstChildOfClass("PlayerGui") or plr
+	local probeEvent = Instance.new("RemoteEvent")
+	probeEvent.Name = "__SXProbeEvent"
+	probeEvent.Parent = holder
+
+	local probeFunc = Instance.new("RemoteFunction")
+	probeFunc.Name = "__SXProbeFunc"
+	probeFunc.Parent = holder
+
+	local function judge(self)
+		SP.touch = SP.touch + 1
+		if not SP.active then return true end
+		if SP.budget <= 0 then return false end
+		local name = string.lower(tostring(self and self.Name or ""))
+		for _, kw in ipairs(SXState.sxuProbeKeywords) do
+			if string.find(name, kw, 1, true) then
+				if SP.fired < SP.budget then return true end
+				return false
+			end
+		end
+		return false
+	end
+
+	local origFire
+	origFire = hookFn(probeEvent.FireServer, function(self, ...)
+		if not judge(self) then
+			SP.skipped = SP.skipped + 1
+			return nil
+		end
+		SP.fired = SP.fired + 1
+		return origFire(self, ...)
+	end)
+	table.insert(SP.hooks, {target = probeEvent.FireServer, original = origFire})
+
+	local origInvoke
+	origInvoke = hookFn(probeFunc.InvokeServer, function(self, ...)
+		if not judge(self) then
+			SP.skipped = SP.skipped + 1
+			return nil
+		end
+		SP.fired = SP.fired + 1
+		return origInvoke(self, ...)
+	end)
+	table.insert(SP.hooks, {target = probeFunc.InvokeServer, original = origInvoke})
+
+	probeEvent:Destroy()
+	probeFunc:Destroy()
+	return true
+end
+
+SXState.sxuSafeSetup = function()
+	if SP.active then return end
+
+	SP.fired = 0
+	SP.skipped = 0
+	SP.touch = 0
+
+	if not spInstall() then
+		notify("SAFE SCAN GAGAL — jalanin tanpa rem.", "error")
+		pcall(function() SXState.sxuAutoSetup(true) end)
+		return
+	end
+
+	SP.active = true
+	if SP.budget > 0 then
+		notify("SAFE SCAN: maks " .. SP.budget .. " remote ditembak.", "info")
+	else
+		notify("SAFE SCAN: pasif total, nggak nembak remote.", "info")
+	end
+
+	task.spawn(function()
+		pcall(function() SXState.sxuAutoSetup(true) end)
+	end)
+
+	task.spawn(function()
+		local seen = -1
+		local idle = 0
+		while SP.active and idle < 6 do
+			task.wait(0.5)
+			if SP.touch == seen then
+				idle = idle + 1
+			else
+				seen = SP.touch
+				idle = 0
+			end
+		end
+		SP.active = false
+		spRestore()
+		notify("SAFE SCAN SELESAI — " .. SP.fired .. " ditembak, " .. SP.skipped .. " dilewati.", "info")
+	end)
+end
+
+SXState.sxuProbeStatus = function()
+	local mode = SP.budget > 0 and ("maks " .. SP.budget .. " tembakan") or "pasif total"
+	if SP.active then return "JALAN • " .. mode .. ", " .. SP.fired .. " tembak / " .. SP.skipped .. " lewat." end
+	return "SIAP • " .. mode .. ". Turunin kalau map-nya galak."
+end
+
+SXState.sxuProbeCycle = function()
+	local steps = { 3, 1, 0, 10 }
+	local now = table.find(steps, SP.budget) or 0
+	SP.budget = steps[(now % #steps) + 1]
+	notify("BATAS TEMBAK SCAN: " .. SP.budget .. (SP.budget == 0 and " (pasif)" or ""), "success")
+	if alive and currentTab == "EXE" then renderPage("EXE") end
+end
+end
+
+-- ==================== [SXU-6] BOOT GATE — AUTO SETUP SAAT INJECT ====================
+-- Potassium (dan executor mobile sejenis) freeze kalau scan remote jalan
+-- saat inject. Di situ auto setup dimatikan + scan dipersempit.
+SXState.sxuBoot = SXState.sxuBoot or { auto = true, note = nil }
+SXState.sxuScanLimit = SXState.sxuScanLimit or 90
+SXState.sxuScanStep = SXState.sxuScanStep or 0.04
+
+SXState.sxuExecName = function()
+	local fn = rawget(_G, "identifyexecutor") or identifyexecutor
+	if type(fn) ~= "function" then return "" end
+	local ok, name = pcall(fn)
+	return (ok and type(name) == "string") and name or ""
+end
+
+do
+	local execName = SXState.sxuExecName()
+	if string.find(string.lower(execName), "potassium", 1, true) then
+		SXState.sxuBoot.auto = false
+		SXState.sxuBoot.note = execName
+		SXState.sxuScanLimit = 30
+		SXState.sxuScanStep = 0.08
+	end
+end
+
+SXState.sxuBootStatus = function()
+	if SXState.sxuBoot.note then
+		return (SXState.sxuBoot.auto and "ON" or "OFF") .. " • " .. SXState.sxuBoot.note .. " di-skip, scan maks " .. tostring(SXState.sxuScanLimit) .. " remote."
+	end
+	return (SXState.sxuBoot.auto and "ON" or "OFF") .. " • Auto setup 3 detik setelah inject."
+end
+
+SXState.sxuBootToggle = function()
+	SXState.sxuBoot.auto = not SXState.sxuBoot.auto
+	notify("AUTO SETUP SAAT INJECT: " .. (SXState.sxuBoot.auto and "ON" or "OFF"), "success")
+	if alive and currentTab == "EXE" then renderPage("EXE") end
+end
+
 task.spawn(function()
 	if not game:IsLoaded() then game.Loaded:Wait() end
-	task.wait(2)
-	task.wait(1)
-	pcall(function() SXState.sxuAutoSetup(true) end)
+	task.wait(3)
+	if not alive then return end
+	if not SXState.sxuBoot.auto then
+		notify("AUTO SETUP OFF — KLIK MANUAL KALAU BUTUH.", "info")
+		return
+	end
+	pcall(function() SXState.sxuSafeSetup() end)
 end)
 
 -- ============================================================
@@ -36899,25 +37558,29 @@ end)
 -- VIVID COLORS / DIRECT SWITCH / NO SMOOTH TWEEN
 -- ============================================================
 
-local warningColors = {
-    Color3.fromRGB(255, 0, 0),       -- BLOOD RED
-    Color3.fromRGB(180, 0, 255),     -- ELECTRIC PURPLE
-    Color3.fromRGB(0, 45, 255),      -- DEEP BLUE
-    Color3.fromRGB(0, 255, 65),      -- NEON GREEN
-    Color3.fromRGB(255, 190, 0),     -- WARNING YELLOW
-    Color3.fromRGB(255, 0, 130),     -- HOT PINK
-    Color3.fromRGB(0, 220, 255),     -- ELECTRIC CYAN
+-- ============================================================
+-- SKELETON SKY WARNING COLOR CYCLE
+-- ============================================================
+
+SXState.warningColors = {
+    Color3.fromRGB(255, 0, 0),
+    Color3.fromRGB(180, 0, 255),
+    Color3.fromRGB(0, 45, 255),
+    Color3.fromRGB(0, 255, 65),
+    Color3.fromRGB(255, 190, 0),
+    Color3.fromRGB(255, 0, 130),
+    Color3.fromRGB(0, 220, 255),
 }
 
-local warningEffect = Instance.new("ColorCorrectionEffect")
-warningEffect.Name = "SX_SkeletonSky_WarningColors"
-warningEffect.TintColor = warningColors[1]
-warningEffect.Brightness = -0.02
-warningEffect.Contrast = 0.08
-warningEffect.Saturation = 0.25
-warningEffect.Parent = lighting
+skyState.warningEffect = Instance.new("ColorCorrectionEffect")
+skyState.warningEffect.Name = "SX_SkeletonSky_WarningColors"
+skyState.warningEffect.TintColor = SXState.warningColors[1]
+skyState.warningEffect.Brightness = -0.02
+skyState.warningEffect.Contrast = 0.08
+skyState.warningEffect.Saturation = 0.25
+skyState.warningEffect.Parent = lighting
 
-skyState.warningEffect = warningEffect
+SXState.warningEffect = skyState.warningEffect
 
 task.spawn(function()
     local index = 1
@@ -36925,12 +37588,12 @@ task.spawn(function()
     while alive
         and skyState.enabled
         and skyState.generation == generation
-        and warningEffect.Parent do
+        and skyState.warningEffect
+        and skyState.warningEffect.Parent do
 
-        warningEffect.TintColor = warningColors[index]
+        skyState.warningEffect.TintColor = SXState.warningColors[index]
 
-        index = (index % #warningColors) + 1
-
+        index = (index % #SXState.warningColors) + 1
         task.wait(1.5)
     end
 end)
@@ -36989,7 +37652,7 @@ pcall(function()
 end)
 
 -- Putar lima lagu secara berurutan.
-local function playNextShedletskyTrack()
+SXState.playNextShedletskyTrack = function()
     if not alive
         or not skyState.enabled
         or skyState.generation ~= generation then
@@ -37022,7 +37685,7 @@ for _, track in ipairs(skyState.sounds) do
 
         if skyState.enabled
             and skyState.generation == generation then
-            task.defer(playNextShedletskyTrack)
+            task.defer(SXState.playNextShedletskyTrack)
         end
     end)
 
@@ -37030,7 +37693,7 @@ for _, track in ipairs(skyState.sounds) do
 end
 
 -- Mulai lagu pertama.
-playNextShedletskyTrack()
+SXState.playNextShedletskyTrack()
 
             -- Satu loop aktif saja.
             task.spawn(function()
@@ -37070,6 +37733,15 @@ if skyState.warningTween then
     skyState.warningTween = nil
 end
 
+-- STOP WARNING COLOR EFFECT
+if skyState.warningTween then
+    pcall(function()
+        skyState.warningTween:Cancel()
+    end)
+
+    skyState.warningTween = nil
+end
+
 if skyState.warningEffect then
     pcall(function()
         skyState.warningEffect:Destroy()
@@ -37077,6 +37749,8 @@ if skyState.warningEffect then
 
     skyState.warningEffect = nil
 end
+
+SXState.warningEffect = nil
 
             -- Hentikan sound milik Skeleton Sky saja.
 -- ============================================================
@@ -37151,8 +37825,915 @@ skyState.soundIndex = 0
 end)()
 
 -- ============================================================
--- [END SKELETON SKY SYSTEM]
--- ============================================================
+
+do
+    -- ============================================================
+    -- [ALDYBEEE SECTOR X - ADONIS ANTI-CHEAT BYPASS (ON/OFF TOGGLE)]
+    -- OFF = semua hook dibalikin ke fungsi aslinya.
+    -- ============================================================
+    SXState.adonisBypass = SXState.adonisBypass or {
+        enabled = false,
+        busy = false,
+        status = "OFF",
+        hooks = {},      -- {target = fn, original = fn}
+        infoHooks = {},  -- {holder = tbl, key = "info", original = fn}
+    }
+    local ADB = SXState.adonisBypass
+
+    local function adbResolve(name)
+        local sources = {
+            (function()
+                local g = rawget(_G, "getgenv") or getgenv
+                if type(g) == "function" then return g() end
+            end)(),
+            _G,
+            shared,
+            (function()
+                local f = rawget(_G, "getfenv") or getfenv
+                if type(f) == "function" then return f(0) end
+            end)(),
+            debug,
+        }
+        for _, src in ipairs(sources) do
+            if type(src) == "table" then
+                local v = rawget(src, name)
+                if type(v) == "function" then return v end
+            end
+        end
+        local ok, v = pcall(function() return _ENV[name] end)
+        if ok and type(v) == "function" then return v end
+        return nil
+    end
+
+    local function adbHookFn() return adbResolve("hookfunction") end
+    local function adbGetgcFn() return adbResolve("getgc") end
+
+    local function adbExecName()
+        local ok, name = pcall(function()
+            local f = adbResolve("identifyexecutor")
+            return f and f()
+        end)
+        if ok and type(name) == "string" and name ~= "" then return name end
+        return "unknown exec"
+    end
+
+    local function adbWrap(fn)
+        local nc = adbResolve("newcclosure")
+        if nc then
+            local ok, wrapped = pcall(nc, fn)
+            if ok and type(wrapped) == "function" then return wrapped end
+        end
+        return fn
+    end
+
+    local function adbAddHook(hookFn, target, hook)
+        local ok, original = pcall(hookFn, target, adbWrap(hook))
+        if ok and type(original) == "function" then
+            table.insert(ADB.hooks, {target = target, original = original})
+            return true
+        end
+        return false
+    end
+
+    -- Fallback kalau getgc nggak ada: telusuri getrenv secara terbatas.
+    local function adbDeepScan()
+        local getrenvFn = adbResolve("getrenv")
+        if not getrenvFn then return nil, nil end
+        local okRoot, root = pcall(getrenvFn)
+        if not okRoot or type(root) ~= "table" then return nil, nil end
+
+        local seen = {[root] = true}
+        local queue = {{root, 0}}
+        local budget = 6000
+        local detectedMeth, killMeth
+
+        while #queue > 0 and budget > 0 and not (detectedMeth and killMeth) do
+            local node = table.remove(queue, 1)
+            if node[2] <= 4 then
+                for _, v in next, node[1] do
+                    if type(v) == "table" and not seen[v] then
+                        seen[v] = true
+                        budget = budget - 1
+                        local detected = rawget(v, "Detected")
+                        local kill = rawget(v, "Kill")
+                        if not detectedMeth and type(detected) == "function" then detectedMeth = detected end
+                        if not killMeth and type(kill) == "function"
+                            and rawget(v, "Variables") and rawget(v, "Process") then killMeth = kill end
+                        table.insert(queue, {v, node[2] + 1})
+                    end
+                end
+            end
+        end
+        return detectedMeth, killMeth
+    end
+
+    local function adbFindMethods()
+        local getgcFn = adbGetgcFn()
+        if getgcFn then
+            local okGc, gc = pcall(getgcFn, true)
+            if okGc and type(gc) == "table" then
+                local detectedMeth, killMeth
+                for _, value in ipairs(gc) do
+                    if type(value) == "table" then
+                        local detected = rawget(value, "Detected")
+                        local kill = rawget(value, "Kill")
+                        if not detectedMeth and type(detected) == "function" then detectedMeth = detected end
+                        if not killMeth and type(kill) == "function"
+                            and rawget(value, "Variables") and rawget(value, "Process") then killMeth = kill end
+                        if detectedMeth and killMeth then break end
+                    end
+                end
+                if detectedMeth then return detectedMeth, killMeth end
+            end
+        end
+        return adbDeepScan()
+    end
+
+    local function adbRestoreHooks()
+        local hookFn = adbHookFn()
+
+        for i = #ADB.infoHooks, 1, -1 do
+            local rec = ADB.infoHooks[i]
+            ADB.infoHooks[i] = nil
+            if rec and rec.holder and type(rec.holder[rec.key]) == "function" and type(hookFn) == "function" then
+                pcall(hookFn, rec.holder[rec.key], rec.original)
+            end
+        end
+
+        for i = #ADB.hooks, 1, -1 do
+            local rec = ADB.hooks[i]
+            ADB.hooks[i] = nil
+            if rec and type(rec.target) == "function" and type(hookFn) == "function" then
+                pcall(hookFn, rec.target, rec.original)
+            end
+        end
+    end
+    SXState.adonisBypassRestore = adbRestoreHooks
+
+    local function adbApply()
+        local hookFn = adbHookFn()
+        if type(hookFn) ~= "function" then
+            return false, "NO HOOKFUNCTION (" .. adbExecName() .. ")"
+        end
+
+        local renv
+        pcall(function()
+            local getrenvFn = adbResolve("getrenv")
+            if getrenvFn then renv = getrenvFn() end
+        end)
+
+        local infoHolder
+        if renv and type(renv.debug) == "table" and type(renv.debug.info) == "function" then
+            infoHolder = renv.debug
+        elseif type(debug) == "table" and type(debug.info) == "function" then
+            infoHolder = debug
+        end
+        local debugInfo = infoHolder and infoHolder.info
+
+        local okFind, detectedMeth, killMeth = pcall(adbFindMethods)
+        if not okFind then return false, "SCAN ERROR" end
+        if not detectedMeth then return false, "NO ADONIS FOUND" end
+        -- sisanya sama seperti sebelumnya
+        if not adbAddHook(hookFn, detectedMeth, function() return true end) then
+            return false, "HOOK FAILED"
+        end
+        if killMeth then adbAddHook(hookFn, killMeth, function() end) end
+
+        -- Sembunyikan jejak hook dari debug.info milik Adonis.
+        if type(debugInfo) == "function" then
+            local originalInfo
+            local okInfo = pcall(function()
+                originalInfo = hookFn(debugInfo, adbWrap(function(...)
+                    local first = ...
+                    if first == detectedMeth or first == killMeth then
+                        return "Detected", "Adonis", 1
+                    end
+                    if type(originalInfo) == "function" then return originalInfo(...) end
+                end))
+            end)
+            if okInfo and type(originalInfo) == "function" then
+                table.insert(ADB.infoHooks, {holder = infoHolder, key = "info", original = originalInfo})
+            end
+        end
+
+        return true, "ACTIVE"
+    end
+
+    SXState.adonisBypassStatus = function()
+        if ADB.enabled then return "ACTIVE • Detected/Kill Adonis sudah di-hook." end
+        if ADB.busy then return "PROCESS..." end
+        if ADB.status == "NO ADONIS FOUND" then return "OFF • Adonis tidak terdeteksi di map ini." end
+        if ADB.status == "EXECUTOR UNSUPPORTED" then return "OFF • Executor tanpa hookfunction/getgc." end
+        if ADB.status == "HOOK FAILED" then return "OFF • Hook ditolak executor." end
+        return "OFF • Matikan anti-cheat Adonis (hook Detected/Kill)."
+    end
+
+    SXState.adonisBypassToggle = function()
+        if ADB.busy then return end
+        ADB.busy = true
+        if alive and currentTab == "EXE" then renderPage("EXE") end
+
+        task.spawn(function()
+            if ADB.enabled then
+                adbRestoreHooks()
+                ADB.enabled = false
+                ADB.status = "OFF"
+                notify("ADONIS BYPASS OFF.", "success")
+            else
+                local ok, status = adbApply()
+                ADB.enabled = ok
+                ADB.status = status
+                if ok then
+                    notify("ADONIS BYPASS ON.", "success")
+                else
+                    notify("ADONIS BYPASS: " .. tostring(status), "error")
+                end
+            end
+
+            ADB.busy = false
+            if alive and currentTab == "EXE" then renderPage("EXE") end
+        end)
+    end
+
+    SurfaceRoot.Destroying:Connect(function()
+        pcall(adbRestoreHooks)
+    end)
+end
+
+do
+    -- ============================================================
+    -- [ALDYBEEE SECTOR X - ANTI BAN VOICE (ON/OFF TOGGLE)]
+    -- Spoof VoiceChatService: status VC dipaksa enabled.
+    -- ============================================================
+    SXState.antiBanVoice = SXState.antiBanVoice or {
+        enabled = false,
+        busy = false,
+        status = "OFF",
+        hooks = {},
+        saved = nil,
+    }
+    local ABV = SXState.antiBanVoice
+
+    local function abvResolve(name)
+        local sources = {
+            (function()
+                local g = rawget(_G, "getgenv") or getgenv
+                if type(g) == "function" then return g() end
+            end)(),
+            _G,
+            shared,
+            (function()
+                local f = rawget(_G, "getfenv") or getfenv
+                if type(f) == "function" then return f(0) end
+            end)(),
+            debug,
+        }
+        for _, src in ipairs(sources) do
+            if type(src) == "table" then
+                local v = rawget(src, name)
+                if type(v) == "function" then return v end
+            end
+        end
+        local ok, v = pcall(function() return _ENV[name] end)
+        if ok and type(v) == "function" then return v end
+        return nil
+    end
+
+    local function abvExecName()
+        local ok, name = pcall(function()
+            local f = abvResolve("identifyexecutor")
+            return f and f()
+        end)
+        if ok and type(name) == "string" and name ~= "" then return name end
+        return "unknown exec"
+    end
+
+    local function abvApply()
+        local hookFn = abvResolve("hookfunction")
+        local hookmm = abvResolve("hookmetamethod")
+        local getrawmt = abvResolve("getrawmetatable")
+        local setro = abvResolve("setreadonly")
+        local namecallMethod = abvResolve("getnamecallmethod")
+        local nc = abvResolve("newcclosure")
+
+        local okSvc, VCS = pcall(function() return game:GetService("VoiceChatService") end)
+        if not okSvc or not VCS then return false, "NO VOICE SERVICE" end
+
+        -- 1) Jalur utama: hook method langsung. Metatable nggak disentuh.
+        if hookFn then
+            for _, methodName in ipairs({"IsVoiceEnabledForUserIdAsync", "IsVoiceChatEnabled"}) do
+                local okGet, method = pcall(function() return VCS[methodName] end)
+                if okGet and type(method) == "function" then
+                    local okHook, original = pcall(hookFn, method, function() return true end)
+                    if okHook and type(original) == "function" then
+                        table.insert(ABV.hooks, {target = method, original = original})
+                    end
+                end
+            end
+        end
+
+        if #ABV.hooks > 0 then
+            local sethidden = abvResolve("sethiddenproperty")
+            if sethidden then
+                pcall(sethidden, VCS, "VoiceChatEnabled", true)
+            end
+            pcall(function() VCS:JoinVoice() end)
+            return true, "ACTIVE (METHOD)"
+        end
+
+        -- 2) Fallback: baru pakai metatable, dan cuma kalau memang kepepet.
+        if not namecallMethod then return false, "NO HOOK API (" .. abvExecName() .. ")" end
+        if not hookmm and not getrawmt then return false, "NO HOOK API (" .. abvExecName() .. ")" end
+
+        local wrap = function(fn)
+            if nc then
+                local ok, w = pcall(nc, fn)
+                if ok and type(w) == "function" then return w end
+            end
+            return fn
+        end
+
+        local oldNamecall, oldIndex
+
+        local function namecallHook(self, ...)
+            local method = namecallMethod()
+            if self == VCS and (method == "IsVoiceEnabledForUserIdAsync" or method == "IsVoiceChatEnabled") then
+                return true
+            end
+            if oldNamecall then return oldNamecall(self, ...) end
+        end
+
+        local function indexHook(self, key)
+            if self == VCS then
+                if key == "IsVoiceEnabledForUserIdAsync" then
+                    return function() return true end
+                end
+                if key == "VoiceChatEnabled" or key == "IsVoiceChatEnabled" then
+                    return true
+                end
+            end
+            if oldIndex then return oldIndex(self, key) end
+        end
+
+        if hookmm then
+            local okNc, originalNc = pcall(hookmm, game, "__namecall", wrap(namecallHook))
+            if not okNc then return false, "HOOK FAILED" end
+            oldNamecall = originalNc
+            ABV.saved = {mode = "mm", original = originalNc}
+
+            local okIdx, originalIdx = pcall(hookmm, game, "__index", wrap(indexHook))
+            if okIdx then
+                oldIndex = originalIdx
+                ABV.saved.index = originalIdx
+            end
+        else
+            local okMt, mt = pcall(getrawmt, game)
+            if not okMt or type(mt) ~= "table" then return false, "NO METATABLE" end
+            if setro then pcall(setro, mt, false) end
+
+            oldNamecall = rawget(mt, "__namecall")
+            oldIndex = rawget(mt, "__index")
+            if type(oldNamecall) == "function" then mt.__namecall = wrap(namecallHook) end
+            if type(oldIndex) == "function" then mt.__index = wrap(indexHook) end
+            if setro then pcall(setro, mt, true) end
+
+            ABV.saved = {mode = "mt", mt = mt, original = oldNamecall, index = oldIndex}
+        end
+
+        pcall(function() VCS:JoinVoice() end)
+        return true, "ACTIVE (META)"
+    end
+
+    local function abvRestore()
+        local hookFn = abvResolve("hookfunction")
+
+        for i = #ABV.hooks, 1, -1 do
+            local rec = ABV.hooks[i]
+            ABV.hooks[i] = nil
+            if rec and type(rec.target) == "function" and type(hookFn) == "function" then
+                pcall(hookFn, rec.target, rec.original)
+            end
+        end
+
+        local s = ABV.saved
+        if not s then return end
+        local hookmm = abvResolve("hookmetamethod")
+        local setro = abvResolve("setreadonly")
+
+        if s.mode == "mm" then
+            if hookmm then
+                if type(s.index) == "function" then pcall(hookmm, game, "__index", s.index) end
+                if type(s.original) == "function" then pcall(hookmm, game, "__namecall", s.original) end
+            end
+        elseif s.mode == "mt" and type(s.mt) == "table" then
+            if setro then pcall(setro, s.mt, false) end
+            s.mt.__index = s.index
+            s.mt.__namecall = s.original
+            if setro then pcall(setro, s.mt, true) end
+        end
+
+        ABV.saved = nil
+    end
+    SXState.antiBanVoiceRestore = abvRestore
+
+    SXState.antiBanVoiceStatus = function()
+        if ABV.enabled then
+            if ABV.status:find("META") then
+                return "ACTIVE • Mode metatable — nyalain ADONIS BYPASS biar nggak ke-kick."
+            end
+            return "ACTIVE • VoiceChatService dipaksa enabled."
+        end
+        if ABV.busy then return "PROCESS..." end
+        if ABV.status:find("NO HOOK") or ABV.status:find("NO NAMECALL")
+            or ABV.status:find("NO METAMETHOD") or ABV.status:find("NO METATABLE") then
+            return "OFF • " .. ABV.status
+        end
+        if ABV.status == "NO VOICE SERVICE" then return "OFF • VoiceChatService nggak ada di game ini." end
+        if ABV.status == "HOOK FAILED" then return "OFF • Hook ditolak executor." end
+        return "OFF • Paksa voice chat aktif walau akun kena ban VC."
+    end
+
+    SXState.antiBanVoiceToggle = function()
+        if ABV.busy then return end
+        ABV.busy = true
+        if alive and currentTab == "EXE" then renderPage("EXE") end
+
+        task.spawn(function()
+            if ABV.enabled then
+                abvRestore()
+                ABV.enabled = false
+                ABV.status = "OFF"
+                pcall(function() game:GetService("VoiceChatService"):JoinVoice() end)
+                notify("ANTI BAN VOICE OFF.", "success")
+            else
+                local ok, status = abvApply()
+                ABV.enabled = ok
+                ABV.status = status
+
+                if ok then
+                    if status:find("META") then
+                        notify("ANTI BAN VOICE ON (metatable) — pakai ADONIS BYPASS biar nggak ke-kick.", "success")
+                    else
+                        notify("ANTI BAN VOICE ON.", "success")
+                    end
+                else
+                    notify("ANTI BAN VOICE: " .. tostring(status), "error")
+                end
+            end
+
+            ABV.busy = false
+            if alive and currentTab == "EXE" then renderPage("EXE") end
+        end)
+    end
+
+    SurfaceRoot.Destroying:Connect(function()
+        pcall(abvRestore)
+    end)
+end
+
+do
+    -- ============================================================
+    -- [ALDYBEEE SECTOR X - ANTI RUBBERBAND (ON/OFF TOGGLE)]
+    -- Dipakai bareng FLY / NOCLIP. Hook method, metatable aman.
+    -- ============================================================
+    SXState.antiRubberband = SXState.antiRubberband or {
+        enabled = false,
+        busy = false,
+        status = "OFF",
+        threshold = 10,   -- ambang minimum, bukan ambang tetap
+        hardLock = false, -- true kalau fly lu CFrame-based dan map-nya galak
+        hooks = {},
+        conn = nil,
+        lastCFrame = nil,
+        avg = 0,
+        strike = 0,
+        saved = nil,
+        hum = nil,
+    }
+    local ARB = SXState.antiRubberband
+
+    local function arbResolve(name)
+        local sources = {
+            (function()
+                local g = rawget(_G, "getgenv") or getgenv
+                if type(g) == "function" then return g() end
+            end)(),
+            _G,
+            shared,
+            (function()
+                local f = rawget(_G, "getfenv") or getfenv
+                if type(f) == "function" then return f(0) end
+            end)(),
+            debug,
+        }
+        for _, src in ipairs(sources) do
+            if type(src) == "table" then
+                local v = rawget(src, name)
+                if type(v) == "function" then return v end
+            end
+        end
+        local ok, v = pcall(function() return _ENV[name] end)
+        if ok and type(v) == "function" then return v end
+        return nil
+    end
+
+    local function arbParts()
+        local plr = game:GetService("Players").LocalPlayer
+        local char = plr and plr.Character
+        if not char then return nil, nil, nil end
+        return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
+    end
+
+    SXState.antiRubberbandRebase = function()
+        ARB.lastCFrame = nil
+        ARB.strike = 0
+    end
+
+    local function arbHardLockOn()
+        local char, hrp, hum = arbParts()
+        if not hum or not hrp then return end
+        if ARB.hum == hum then return end
+
+        ARB.hum = hum
+        ARB.saved = {
+            platformStand = hum.PlatformStand,
+            walkSpeed = hum.WalkSpeed,
+            jumpPower = hum.JumpPower,
+        }
+
+        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+        hum.PlatformStand = true
+        hum.WalkSpeed = 0
+        hum.JumpPower = 0
+
+        local hookFn = arbResolve("hookfunction")
+        if hookFn and not ARB.hookState then
+            local ok, original = pcall(hookFn, hum.ChangeState, function() end)
+            if ok and type(original) == "function" then
+                ARB.hookState = {target = hum.ChangeState, original = original}
+                table.insert(ARB.hooks, ARB.hookState)
+            end
+        end
+    end
+
+    local function arbStep()
+        local char, hrp, hum = arbParts()
+        if not hrp then
+            ARB.lastCFrame = nil
+            ARB.avg = 0
+            ARB.strike = 0
+            return
+        end
+
+        if ARB.hardLock then arbHardLockOn() end
+
+        local now = hrp.CFrame
+        local last = ARB.lastCFrame
+
+        if last then
+            local delta = (now.Position - last.Position).Magnitude
+            local limit = math.max(ARB.threshold, ARB.avg * 3)
+
+            if delta > limit and delta < 250 and ARB.strike < 4 then
+                ARB.strike = ARB.strike + 1
+                hrp.CFrame = last
+                pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
+                return
+            end
+
+            ARB.strike = 0
+            ARB.avg = math.min(ARB.avg * 0.8 + delta * 0.2, 80)
+        end
+
+        ARB.lastCFrame = hrp.CFrame
+    end
+
+    local function arbApply()
+        local okSvc, RunService = pcall(function() return game:GetService("RunService") end)
+        if not okSvc or not RunService then return false, "NO RUNSERVICE" end
+
+        local char, hrp, hum = arbParts()
+        if not hrp or not hum then return false, "NO CHARACTER" end
+
+        ARB.lastCFrame = nil
+        ARB.avg = 0
+        ARB.strike = 0
+
+        if ARB.hardLock then
+            local hookFn = arbResolve("hookfunction")
+            if not hookFn then return false, "NO HOOKFUNCTION" end
+            arbHardLockOn()
+        end
+
+        ARB.conn = RunService.Heartbeat:Connect(function()
+            if ARB.enabled then arbStep() end
+        end)
+
+        return true, ARB.hardLock and "ACTIVE (HARD)" or "ACTIVE (SOFT)"
+    end
+
+    local function arbRestore()
+        if ARB.conn then
+            pcall(function() ARB.conn:Disconnect() end)
+            ARB.conn = nil
+        end
+
+        local hookFn = arbResolve("hookfunction")
+        for i = #ARB.hooks, 1, -1 do
+            local rec = ARB.hooks[i]
+            ARB.hooks[i] = nil
+            if rec and type(rec.target) == "function" and hookFn then
+                pcall(hookFn, rec.target, rec.original)
+            end
+        end
+
+        if ARB.hum and ARB.saved then
+            pcall(function()
+                ARB.hum.PlatformStand = ARB.saved.platformStand
+                ARB.hum.WalkSpeed = ARB.saved.walkSpeed
+                ARB.hum.JumpPower = ARB.saved.jumpPower
+                ARB.hum:ChangeState(Enum.HumanoidStateType.Landed)
+            end)
+        end
+
+        ARB.hookState = nil
+        ARB.hum = nil
+        ARB.saved = nil
+        ARB.lastCFrame = nil
+        ARB.avg = 0
+        ARB.strike = 0
+    end
+    SXState.antiRubberbandRestore = arbRestore
+
+    SXState.antiRubberbandStatus = function()
+        if ARB.enabled then
+            if ARB.status:find("HARD") then
+                return "ACTIVE (HARD) • Humanoid dikunci, ambang adaptif."
+            end
+            return "ACTIVE (SOFT) • Snap ditahan, ambang adaptif."
+        end
+        if ARB.busy then return "PROCESS..." end
+        if ARB.status == "NO CHARACTER" then return "OFF • Karakter belum ada, coba lagi." end
+        if ARB.status == "NO RUNSERVICE" then return "OFF • RunService nggak kebaca." end
+        return "OFF • Tahan rubberband saat FLY/NOCLIP."
+    end
+
+    SXState.antiRubberbandToggle = function()
+        if ARB.busy then return end
+        ARB.busy = true
+        if alive and currentTab == "EXE" then renderPage("EXE") end
+
+        task.spawn(function()
+            if ARB.enabled then
+                arbRestore()
+                ARB.enabled = false
+                ARB.status = "OFF"
+                notify("ANTI RUBBERBAND OFF.", "success")
+            else
+                ARB.lastCFrame = nil
+                local ok, status = arbApply()
+                ARB.enabled = ok
+                ARB.status = status
+                if ok then
+                    notify("ANTI RUBBERBAND ON.", "success")
+                else
+                    notify("ANTI RUBBERBAND: " .. tostring(status), "error")
+                end
+            end
+
+            ARB.busy = false
+            if alive and currentTab == "EXE" then renderPage("EXE") end
+        end)
+    end
+
+    SurfaceRoot.Destroying:Connect(function()
+        pcall(arbRestore)
+    end)
+end
+
+do
+    -- ============================================================
+    -- [ALDYBEEE SECTOR X - FLY SAFE (STEALTH ON/OFF)]
+    -- Plafon tinggi + pembatas langkah + spoof state humanoid.
+    -- ============================================================
+    SXState.flySafe = SXState.flySafe or {
+        enabled = false,
+        busy = false,
+        status = "OFF",
+        maxHeight = 70,  -- stud maksimum di atas tanah
+        maxDrop = 3,     -- toleransi turun di bawah tanah
+        maxStep = 2,     -- stud per frame (makin kecil makin aman)
+        grounded = true, -- spoof GetState jadi Running
+        baseY = nil,
+        hooks = {},
+        conn = nil,
+        last = nil,
+        hum = nil,
+        tick = 0,
+    }
+    local AFS = SXState.flySafe
+
+    local function afsResolve(name)
+        local sources = {
+            (function()
+                local g = rawget(_G, "getgenv") or getgenv
+                if type(g) == "function" then return g() end
+            end)(),
+            _G,
+            shared,
+            (function()
+                local f = rawget(_G, "getfenv") or getfenv
+                if type(f) == "function" then return f(0) end
+            end)(),
+            debug,
+        }
+        for _, src in ipairs(sources) do
+            if type(src) == "table" then
+                local v = rawget(src, name)
+                if type(v) == "function" then return v end
+            end
+        end
+        local ok, v = pcall(function() return _ENV[name] end)
+        if ok and type(v) == "function" then return v end
+        return nil
+    end
+
+    local function afsParts()
+        local plr = game:GetService("Players").LocalPlayer
+        local char = plr and plr.Character
+        if not char then return nil, nil end
+        return char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
+    end
+
+    local function afsRayGroundY(hrp, char)
+        local okParams, params = pcall(function()
+            local p = RaycastParams.new()
+            local okEx = pcall(function()
+                p.FilterType = Enum.RaycastFilterType.Exclude
+            end)
+            if not okEx then p.FilterType = Enum.RaycastFilterType.Blacklist end
+            p.FilterDescendantsInstances = {char}
+            return p
+        end)
+        if not okParams then return nil end
+
+        local okHit, res = pcall(function()
+            return workspace:Raycast(hrp.Position + Vector3.new(0, 200, 0), Vector3.new(0, -500, 0), params)
+        end)
+        if okHit and res then return res.Position.Y end
+        return nil
+    end
+
+    SXState.flySafeRebase = function()
+        local hrp, hum = afsParts()
+        if not hrp then return end
+        local y = afsRayGroundY(hrp, hrp.Parent)
+        AFS.baseY = y or hrp.Position.Y
+        AFS.last = nil
+    end
+
+    local function afsSpoofOn(hum)
+        local hookFn = afsResolve("hookfunction")
+        if not hookFn or not AFS.grounded or AFS.hookState then return end
+        local ok, original = pcall(hookFn, hum.GetState, function()
+            return Enum.HumanoidStateType.Running
+        end)
+        if ok and type(original) == "function" then
+            AFS.hookState = {target = hum.GetState, original = original}
+            table.insert(AFS.hooks, AFS.hookState)
+        end
+    end
+
+    local function afsStep()
+        local hrp, hum = afsParts()
+        if not hrp or not AFS.baseY then return end
+
+        if hum and AFS.hum ~= hum then
+            AFS.hum = hum
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+            afsSpoofOn(hum)
+        end
+
+        AFS.tick = AFS.tick + 1
+        if AFS.tick % 30 == 0 and hum and hum.FloorMaterial ~= Enum.Material.Air then
+            local y = afsRayGroundY(hrp, hrp.Parent)
+            if y then AFS.baseY = y end
+        end
+
+        local pos = hrp.Position
+        local target = pos
+
+        if AFS.last then
+            local diff = target - AFS.last
+            local dist = diff.Magnitude
+            if dist > AFS.maxStep then
+                target = AFS.last + diff.Unit * AFS.maxStep
+            end
+        end
+
+        local maxY = AFS.baseY + AFS.maxHeight
+        local minY = AFS.baseY - AFS.maxDrop
+        if target.Y > maxY then target = Vector3.new(target.X, maxY, target.Z) end
+        if target.Y < minY then target = Vector3.new(target.X, minY, target.Z) end
+
+        if target ~= pos then
+            hrp.CFrame = CFrame.new(target) * hrp.CFrame.Rotation
+            pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
+        end
+
+        AFS.last = target
+    end
+
+    local function afsApply()
+        local okSvc, RunService = pcall(function() return game:GetService("RunService") end)
+        if not okSvc or not RunService then return false, "NO RUNSERVICE" end
+
+        local hrp, hum = afsParts()
+        if not hrp or not hum then return false, "NO CHARACTER" end
+
+        AFS.baseY = afsRayGroundY(hrp, hrp.Parent) or hrp.Position.Y
+        AFS.last = nil
+        AFS.tick = 0
+        AFS.hum = hum
+        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+        afsSpoofOn(hum)
+
+        AFS.conn = RunService.Heartbeat:Connect(function()
+            if AFS.enabled then afsStep() end
+        end)
+
+        return true, "ACTIVE"
+    end
+
+    local function afsRestore()
+        if AFS.conn then
+            pcall(function() AFS.conn:Disconnect() end)
+            AFS.conn = nil
+        end
+
+        local hookFn = afsResolve("hookfunction")
+        for i = #AFS.hooks, 1, -1 do
+            local rec = AFS.hooks[i]
+            AFS.hooks[i] = nil
+            if rec and type(rec.target) == "function" and hookFn then
+                pcall(hookFn, rec.target, rec.original)
+            end
+        end
+
+        AFS.hookState = nil
+        AFS.hum = nil
+        AFS.last = nil
+        AFS.baseY = nil
+    end
+    SXState.flySafeRestore = afsRestore
+
+    SXState.flySafeStatus = function()
+        if AFS.enabled then
+            local hrp = afsParts()
+            local h = 0
+            if hrp and AFS.baseY then
+                h = math.max(math.floor(hrp.Position.Y - AFS.baseY), 0)
+            end
+            return "ACTIVE • +" .. h .. "/" .. AFS.maxHeight .. " stud, langkah " .. AFS.maxStep .. "."
+        end
+        if AFS.busy then return "PROCESS..." end
+        if AFS.status == "NO CHARACTER" then return "OFF • Karakter belum ada, coba lagi." end
+        if AFS.status == "NO RUNSERVICE" then return "OFF • RunService nggak kebaca." end
+        return "OFF • Mode aman buat map ber-anti-cheat tinggi."
+    end
+
+    SXState.flySafeToggle = function()
+        if AFS.busy then return end
+        AFS.busy = true
+        if alive and currentTab == "EXE" then renderPage("EXE") end
+
+        task.spawn(function()
+            if AFS.enabled then
+                afsRestore()
+                AFS.enabled = false
+                AFS.status = "OFF"
+                notify("FLY SAFE OFF.", "success")
+            else
+                AFS.last = nil
+                local ok, status = afsApply()
+                AFS.enabled = ok
+                AFS.status = status
+                if ok then
+                    notify("FLY SAFE ON.", "success")
+                else
+                    notify("FLY SAFE: " .. tostring(status), "error")
+                end
+            end
+
+            AFS.busy = false
+            if alive and currentTab == "EXE" then renderPage("EXE") end
+        end)
+    end
+
+    SurfaceRoot.Destroying:Connect(function()
+        pcall(afsRestore)
+    end)
+end
 
 _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 	local playerDisplayName = (LocalPlayer and (LocalPlayer.DisplayName or LocalPlayer.Name)) or "PLAYER"
@@ -37163,47 +38744,97 @@ _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 			{title = "WELCOME, " .. string.upper(playerDisplayName), description = "Tekan Q untuk buka/tutup menu.", buttonText = "READY", callback = function() notify("SECTOR X SIAP.", "success") end},
 			{title = "MUSIC OVERLAY", description = "Tampilkan/sembunyikan panel musik.", buttonText = SXState.musicOverlayEnabled and "HIDE" or "SHOW", callback = function() SXState.musicOverlayEnabled = not SXState.musicOverlayEnabled; SXState.setMusicBarVisible(SXState.musicOverlayEnabled); renderPage("HOME") end},
 			{title = "PROFILE", description = "@" .. playerName .. " • ID " .. tostring(playerUserId), buttonText = "COPY", callback = function() notify(copyText(playerUserId) and "ID COPIED." or tostring(playerUserId), "success") end},
-			{title = "EXECUTION", description = "Fly, ESP, Remote, Dex, Builder.", buttonText = "OPEN", callback = function() currentTab = "EXE"; updateNavSelection(); renderPage("EXE") end},
 		}
-	elseif tabName == "EXE" then
+	elseif tabName == "SERVER/CLIENT" then
 		return {
-            {title = "AUTO SETUP", description = SXState.sxuAutoStatus(), buttonText = SXState.sxuAuto.ready and "READY" or (SXState.sxuAuto.running and "WAIT" or "SETUP"), callback = function()
-                            if SXState.sxuAuto.running then SXState.sxuAutoCancel() else SXState.sxuAutoSetup(false) end
-                        end},
-			{title = "BACKDOOR INJECT", description = "Scan remote eksekusi manual. Status: " .. (SXState.bd.ok and "TERPASANG" or "BELUM"), buttonText = "INJECT", callback = function() SXState.bdAttach() end},
-			{title = "PASANG BACKDOOR", description = "Buat remote SectorX_Backdoor + salin server code.", buttonText = "INSTALL", callback = function() SXState.bdInstall() end},
-            {title = "REMOTE LAB", description = "Cari remote otomatis, tangkap payload, edit, lalu FIRE.", buttonText = "OPEN", callback = function() SXState.sxuOpenLab() end},
-            {title = "FLY NOCLIP", description = "Tembus tembok & objek saat jalan atau terbang.", buttonText = "RUN", callback = function() SXState.toggleNoclip() end},
-			{title = "COPY MAP (SERVER SIDE)", description = "Save RBXL + Terrain + Script langsung.", buttonText = "RUN", callback = function() launchCopyMap(); notify("COPY MAP TOGGLED.", "success") end},
-			{title = "SPAM REMOTE", description = "Scan & Call Remote (Obsidian).", buttonText = "RUN", callback = function() launchRemoteControl(); notify("REMOTE CONTROL TOGGLED.", "success") end},
-			{title = "SPAM CHAT", description = "Kirim pesan & import list chat (0s).", buttonText = "RUN", callback = function() launchChatPanel(); notify("CHAT PANEL TOGGLED.", "success") end},
-			{title = "SPAM DONATE", description = "Scan DevProduct, GamePass & auto-cari remote beli.", buttonText = "RUN", callback = function() launchDonationPanel(); notify("DONATION PANEL TOGGLED.", "success") end},
-			{title = "MAGNET PART", description = "Tarik & orbitkan part + lepas ayunan.", buttonText = "RUN", callback = function() launchMagnetPart(); notify("MAGNET PART TOGGLED.", "success") end},
-            {title = "SKELETON SKY", description = SXState.skeletonSky.enabled and "ACTIVE • Animated Skybox + Spooky Sound." or "OFF • Animated Skybox + Spooky Sound.", buttonText = SXState.skeletonSky.enabled and "STOP" or "RUN", callback = function() SXState.toggleSkeletonSky(); if alive and currentTab == "EXE" then renderPage("EXE") end end},
+			{title = "COPY MAP", description = "Save RBXL + Terrain + Script langsung.", buttonText = "RUN", callback = function() launchCopyMap(); notify("COPY MAP TOGGLED.", "success") end},
+			{title = "INVISIBLE", description = "Menghilang di server (Server-side R6/R15).", buttonText = "RUN", callback = function() toggleFEInvisible() end},
+			{title = "HIGH JUMP", description = "Loncat tinggi tak terbatas di udara.", buttonText = "RUN", callback = function() SXState.toggleInfHighJump() end},
+			{title = "COMBAT", description = "ESP, Chams, Aimlock (Hotkey: P).", buttonText = "RUN", callback = function() launchFPP(); notify("FPP TOGGLED (P).", "success") end},
 			{title = "SPECTATE/TP", description = "TP/Spectate, Waypoint, Server Hop, World, FPS Boost & Remote Spy.", buttonText = "RUN", callback = function() launchUtilityPanel(); notify("UTILITY PANEL TOGGLED.", "success") end},
 			{title = "LASER & SPIN", description = "Laser kepala, glitch & spin badan.", buttonText = "RUN", callback = function() if _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu then _G.ALDYBEEE_SECTOR_X_ToggleSpinLaserMenu() end end},
 			{title = "FLING PLAYER", description = "Fling via unanchored parts.", buttonText = "RUN", callback = function() launchFlingGui(); notify("FLING GUI TOGGLED.", "success") end},
 			{title = serverSyncEnabled and "SERVER BUILDER" or "LOCAL BUILDER", description = "Editor map & freecam (Hotkey: T).", buttonText = SXState.buildModeEnabled and "ON" or "OPEN", callback = function() SXState.toggleLocalBuilder() end},
 			{title = "PLAYER ESP", description = (SXState.espEnabled and "ACTIVE" or "OFF") .. " • Hotkey: F", buttonText = SXState.espEnabled and "OFF" or "ON", callback = function() SXState.togglePlayerESP() end},
-			{title = "DEX EXPLORER", description = "Explorer, Properties, Notepad Source Editor & Tools.", buttonText = "RUN", callback = function() launchAldybeeeDex(); notify("ALDYBEEE DEX OPENED.", "success") end},
-			{title = "SCAN TCS", description = "Audit Announcement & Chat, serta TCS Remotes.", buttonText = "RUN", callback = function() SXState.openTextChatAudit() end},
 			{title = "ADMIN SCANNER", description = "Deteksi Owner / Admin server.", buttonText = "RUN", callback = function() scanServerAdmins() end},
 			{title = "X-RAY VISION", description = (SXState.xrayEnabled and "ACTIVE" or "OFF") .. " • Tembus tembok.", buttonText = SXState.xrayEnabled and "OFF" or "ON", callback = function() SXState.toggleXRay() end},
 			{title = "FLY CONTROL", description = (SXState.flyActive and "ACTIVE" or "OFF") .. " • Hotkey: E", buttonText = SXState.flyActive and "STOP" or "START", callback = function() requestFlyToggle(); task.defer(function() if alive and currentTab == "EXE" then renderPage("EXE") end end) end},
 			{title = "FLY SPEED", description = "Speed: " .. tostring(SXState.flySpeed) .. " • ↑/↓", buttonText = "+15", callback = function() adjustFlySpeed(15) end},
+            {title = "FLY NOCLIP", description = "Tembus tembok & objek saat jalan atau terbang.", buttonText = "RUN", callback = function() SXState.toggleNoclip() end},
 			{title = "WALK SPEED", description = (SXState.walkSpeedEnabled and "ON" or "OFF") .. " • Val: " .. tostring(SXState.walkSpeedValue), buttonText = SXState.walkSpeedEnabled and "OFF" or "ON", callback = function() toggleWalkSpeed() end},
 			{title = "SPEED PRESET", description = "Current: " .. tostring(SXState.walkSpeedValue), buttonText = "NEXT", callback = function() cycleWalkSpeed() end},
 			{title = "RESET SPEED", description = "Kembalikan WalkSpeed normal.", buttonText = "RESET", callback = function() SXState.resetWalkSpeed(false) end},
-            {title = "STOP SC", description = "Hapus semua GUI Sector X & hentikan proteksi.", buttonText = "RUN", callback = function() runPanicCleanup() end},
 		}
-	elseif tabName == "FPP" then
+        	elseif tabName == "SAFETY" then
+		return {
+			{title = "SPAM CHAT", description = "Kirim pesan & import list chat (0s).", buttonText = "RUN", callback = function() launchChatPanel(); notify("CHAT PANEL TOGGLED.", "success") end},
+			{title = "SCAN TCS", description = "Audit Announcement & Chat, serta TCS Remotes.", buttonText = "RUN", callback = function() SXState.openTextChatAudit() end},
+			{title = "SPAM REMOTE", description = "Scan & Call Remote (Obsidian).", buttonText = "RUN", callback = function() launchRemoteControl(); notify("REMOTE CONTROL TOGGLED.", "success") end},
+			{title = "SPAM DONATE", description = "Scan DevProduct, GamePass & auto-cari remote beli.", buttonText = "RUN", callback = function() launchDonationPanel(); notify("DONATION PANEL TOGGLED.", "success") end},
+			{title = "MAGNET PART", description = "Tarik & orbitkan part + lepas ayunan.", buttonText = "RUN", callback = function() launchMagnetPart(); notify("MAGNET PART TOGGLED.", "success") end},
+            {title = "STOP SC", description = "Hapus semua GUI Sector X & hentikan proteksi.", buttonText = "RUN", callback = function() runPanicCleanup() end},
+			{title = "DEX EXPLORER", description = "Explorer, Properties, Notepad Source Editor & Tools.", buttonText = "RUN", callback = function()
+				if _G.ALDYBEEE_DEX_LOADING then
+					if SXState.updateDexQuickLaunch then SXState.updateDexQuickLaunch("DEX IS STILL INITIALIZING...", nil) end
+					notify("DEX SEDANG DIMUAT.", "info")
+					return
+				end
+				if _G.ALDYBEEE_DEX_LOADED and _G.ALDYBEEE_DEX_BUILD_TAG == "ALDYBEEE_DEX_POTASSIUM_SERVER_VIEW_FIX_03" then
+					launchAldybeeeDex()
+					notify("ALDYBEEE DEX OPENED.", "success")
+					return
+				end
+				if SXState.dexQuickLaunchPending then return end
+                SXState.dexQuickLaunchPending = true
+
+                -- Hapus panel loading sementara jika masih tertinggal.
+                if SXState.clearDexQuickLaunch then
+                    pcall(SXState.clearDexQuickLaunch)
+                end
+
+                notify("DEX INITIALIZING...", "info")
+				task.spawn(function()
+					local ok, err = xpcall(launchAldybeeeDex, function(message)
+						return tostring(message) .. "\n" .. debug.traceback()
+					end)
+					SXState.dexQuickLaunchPending = false
+					if not ok then
+						_G.ALDYBEEE_DEX_LOADING = nil
+						warn("[ALDYBEEE DEX] Launch error: " .. tostring(err))
+						if SXState.updateDexQuickLaunch then SXState.updateDexQuickLaunch("DEX LAUNCH FAILED", 1, err) end
+						task.delay(4, function()
+							if SXState.clearDexQuickLaunch then SXState.clearDexQuickLaunch() end
+						end)
+						notify("DEX GAGAL DIMUAT. CEK OUTPUT.", "error")
+					end
+				end)
+			end},
+		}
+        	elseif tabName == "BACKDOOR INJECT" then
+		return {
+            {title = "AUTO SETUP", description = SXState.sxuAutoStatus(), buttonText = SXState.sxuAuto.ready and "READY" or (SXState.sxuAuto.running and "WAIT" or "SETUP"), callback = function()
+                            if SXState.sxuAuto.running then SXState.sxuAutoCancel() else SXState.sxuAutoSetup(false) end
+                        end},
+            {title = "AUTO SETUP SAAT INJECT", description = SXState.sxuBootStatus(), buttonText = SXState.sxuBoot.auto and "ON" or "OFF", callback = function() SXState.sxuBootToggle() end},
+            {title = "BATAS TEMBAK SCAN", description = SXState.sxuProbeStatus(), buttonText = tostring(SXState.sxuProbe.budget), callback = function() SXState.sxuProbeCycle() end},
+			{title = "BACKDOOR INJECT", description = "Scan remote eksekusi manual. Status: " .. (SXState.bd.ok and "TERPASANG" or "BELUM"), buttonText = "INJECT", callback = function() SXState.bdAttach() end},
+			{title = "PASANG BACKDOOR", description = "Buat remote SectorX_Backdoor + salin server code.", buttonText = "INSTALL", callback = function() SXState.bdInstall() end},
+            {title = "REMOTE LAB", description = "Cari remote otomatis, tangkap payload, edit, lalu FIRE.", buttonText = "OPEN", callback = function() SXState.sxuOpenLab() end},
+            {title = "BACKDOOR SKY", description = SXState.skeletonSky.enabled and "ACTIVE • Animated Skybox + Spooky Sound." or "OFF • Animated Skybox + Spooky Sound.", buttonText = SXState.skeletonSky.enabled and "STOP" or "RUN", callback = function() SXState.toggleSkeletonSky(); if alive and currentTab == "EXE" then renderPage("EXE") end end},
+		}
+        	elseif tabName == "BYPASS" then
+		return {
+            {title = "ANTI RUBBERBAND", description = SXState.antiRubberbandStatus(), buttonText = SXState.antiRubberband.enabled and "OFF" or "ON", callback = function() SXState.antiRubberbandToggle() end},
+            {title = "FLY SAFE (STEALTH)", description = SXState.flySafeStatus(), buttonText = SXState.flySafe.enabled and "OFF" or "ON", callback = function() SXState.flySafeToggle() end},
+			{title = "FLY SAFE: REBASE TANAH", description = "Kalau plafonnya salah baca, tap ini sambil berdiri.", buttonText = "SET", callback = function() SXState.flySafeRebase() notify("TANAH DI-REBASE.", "success") end},
+            {title = "ANTI BAN VOICE", description = SXState.antiBanVoiceStatus(), buttonText = SXState.antiBanVoice.enabled and "OFF" or "ON", callback = function() SXState.antiBanVoiceToggle() end},
+            {title = "ADONIS BYPASS", description = SXState.adonisBypassStatus(), buttonText = SXState.adonisBypass.enabled and "OFF" or "ON", callback = function() SXState.adonisBypassToggle() end},
+		}
+	elseif tabName == "SCRIPTBLOX" then
 		return {
 			{title = "SCRIPTBLOX HUB", description = "Cari, favoritkan, salin & jalankan script langsung dari ScriptBlox.", buttonText = "RUN", callback = function() launchScriptBloxHub() end},
-			{title = "FE INVISIBLE", description = "Menghilang di server (Server-side R6/R15).", buttonText = "RUN", callback = function() toggleFEInvisible() end},
-			{title = "INF HIGH JUMP", description = "Loncat tinggi tak terbatas di udara.", buttonText = "RUN", callback = function() SXState.toggleInfHighJump() end},
-			{title = "FPP COMBAT", description = "ESP, Chams, Aimlock (Hotkey: P).", buttonText = "RUN", callback = function() launchFPP(); notify("FPP TOGGLED (P).", "success") end},
 		}
-        elseif tabName == "SERVER" then
+        elseif tabName == "TOOLS BACKDOOR" then
 		local T = SXState.sxuServerTools()
 		return {
             {title = "AUTO SETUP", description = SXState.sxuAutoStatus(), buttonText = SXState.sxuAuto.ready and "READY" or (SXState.sxuAuto.running and "WAIT" or "SETUP"), callback = function()
@@ -37702,19 +39333,21 @@ local playerStatusUsername = new("TextLabel", {
 }, playerStatusPanel)
 bindTheme(playerStatusUsername, "TextColor3", "muted")
 
-local function makeStatusMetric(name, initialText, xPosition)
+SXState.makeStatusMetric = function(name, initialText, xPosition)
     local metric = new("Frame", {
         Name = name .. "Container",
         Position = UDim2.fromOffset(xPosition, 55),
         Size = UDim2.fromOffset(104, 21),
         BackgroundColor3 = COLORS.panel,
-        BackgroundTransparency = 0.58, -- Subtle translucent metric chips.
+        BackgroundTransparency = 0.58,
         BorderSizePixel = 0,
         Active = false,
         ZIndex = 793,
     }, playerStatusPanel)
+
     corner(metric, 6)
     bindTheme(metric, "BackgroundColor3", "panel")
+
     local label = new("TextLabel", {
         Name = name .. "Value",
         Position = UDim2.fromOffset(5, 0),
@@ -37728,14 +39361,18 @@ local function makeStatusMetric(name, initialText, xPosition)
         Active = false,
         ZIndex = 794,
     }, metric)
+
     bindTheme(label, "TextColor3", "text")
     return metric, label
 end
 
-local playerPingMetric, playerPingLabel = makeStatusMetric("Ping", "PING  -- ms", 84)
-local playerFpsMetric, playerFpsLabel = makeStatusMetric("FPS", "FPS  --", 194)
+SXState.playerPingMetric, SXState.playerPingLabel =
+    SXState.makeStatusMetric("Ping", "PING  -- ms", 84)
 
-local playerPlaceIdLabel = new("TextLabel", {
+SXState.playerFpsMetric, SXState.playerFpsLabel =
+    SXState.makeStatusMetric("FPS", "FPS  --", 194)
+
+SXState.playerPlaceIdLabel = new("TextLabel", {
     Name = "SX_PlayerStatusPlaceId",
     Position = UDim2.fromOffset(84, 82),
     Size = UDim2.new(1, -174, 0, 22),
@@ -37749,9 +39386,10 @@ local playerPlaceIdLabel = new("TextLabel", {
     Active = false,
     ZIndex = 793,
 }, playerStatusPanel)
-bindTheme(playerPlaceIdLabel, "TextColor3", "muted")
 
-local playerCopyIdButton = new("TextButton", {
+bindTheme(SXState.playerPlaceIdLabel, "TextColor3", "muted")
+
+SXState.playerCopyIdButton = new("TextButton", {
     Name = "SX_PlayerStatusCopyPlaceId",
     AnchorPoint = Vector2.new(1, 0),
     Position = UDim2.new(1, -10, 0, 80),
@@ -37768,13 +39406,14 @@ local playerCopyIdButton = new("TextButton", {
     Selectable = false,
     ZIndex = 795,
 }, playerStatusPanel)
-corner(playerCopyIdButton, 7)
-bindTheme(playerCopyIdButton, "BackgroundColor3", "buttonBase")
-bindTheme(playerCopyIdButton, "TextColor3", "text")
+
+corner(SXState.playerCopyIdButton, 7)
+bindTheme(SXState.playerCopyIdButton, "BackgroundColor3", "buttonBase")
+bindTheme(SXState.playerCopyIdButton, "TextColor3", "text")
 
 -- Executor clipboard APIs are optional. The button therefore reveals a real
 -- TextBox containing PlaceId and selects all digits so the user can press Ctrl+C.
-local playerCopyIdTextBox = new("TextBox", {
+SXState.playerCopyIdTextBox = new("TextBox", {
     Name = "SX_PlayerStatusPlaceIdSelection",
     AnchorPoint = Vector2.new(1, 0),
     Position = UDim2.new(1, -10, 0, 80),
@@ -37797,31 +39436,35 @@ local playerCopyIdTextBox = new("TextBox", {
     Visible = false,
     ZIndex = 796,
 }, playerStatusPanel)
-corner(playerCopyIdTextBox, 7)
-bindTheme(playerCopyIdTextBox, "BackgroundColor3", "input")
-bindTheme(playerCopyIdTextBox, "TextColor3", "text")
 
-local function revealSelectablePlaceId()
-    if not playerCopyIdTextBox or not playerCopyIdTextBox.Parent then return end
-    local placeIdText = tostring(game.PlaceId)
-    playerCopyIdTextBox.Text = placeIdText
-    playerCopyIdButton.Visible = false
-    playerCopyIdTextBox.Visible = true
-    playerCopyIdTextBox:CaptureFocus()
+corner(SXState.playerCopyIdTextBox, 7)
+bindTheme(SXState.playerCopyIdTextBox, "BackgroundColor3", "input")
+bindTheme(SXState.playerCopyIdTextBox, "TextColor3", "text")
+
+SXState.revealSelectablePlaceId = function()
+    local box = SXState.playerCopyIdTextBox
+    if not box or not box.Parent then return end
+
+    box.Text = tostring(game.PlaceId)
+    SXState.playerCopyIdButton.Visible = false
+    box.Visible = true
+    box:CaptureFocus()
+
     task.defer(function()
-        if not playerCopyIdTextBox or not playerCopyIdTextBox.Parent then return end
-        pcall(function()
-            playerCopyIdTextBox.CursorPosition = #placeIdText + 1
-            playerCopyIdTextBox.SelectionStart = 1
-        end)
+        if box.Parent then
+            pcall(function()
+                box.CursorPosition = #box.Text + 1
+                box.SelectionStart = 1
+            end)
+        end
     end)
 end
 
-bindClick(playerCopyIdButton, revealSelectablePlaceId)
-playerCopyIdTextBox.FocusLost:Connect(function()
-    if not playerCopyIdTextBox or not playerCopyIdTextBox.Parent then return end
-    playerCopyIdTextBox.Visible = false
-    playerCopyIdButton.Visible = true
+bindClick(SXState.playerCopyIdButton, SXState.revealSelectablePlaceId())
+SXState.playerCopyIdTextBox.FocusLost:Connect(function()
+    if not SXState.playerCopyIdTextBox or not SXState.playerCopyIdTextBox.Parent then return end
+    SXState.playerCopyIdTextBox.Visible = false
+    SXState.playerCopyIdButton.Visible = true
 end)
 
 -- Isolate Player Status in its own function stack frame.
@@ -37958,23 +39601,23 @@ local function updatePlayerStatusLayout(animate)
     playerStatusUsername.Size = UDim2.new(1, -contentX - 10, 0, 11)
 
     local metricY = compact and 47 or 55
-    playerPingMetric.Position = UDim2.fromOffset(contentX, metricY)
-    playerPingMetric.Size = UDim2.fromOffset(metricWidth, compact and 19 or 21)
-    playerFpsMetric.Position = UDim2.fromOffset(contentX + metricWidth + metricGap, metricY)
-    playerFpsMetric.Size = UDim2.fromOffset(metricWidth, compact and 19 or 21)
-    playerPingLabel.TextSize = compact and 8 or 9
-    playerFpsLabel.TextSize = compact and 8 or 9
+    SXState.playerPingMetric.Position = UDim2.fromOffset(contentX, metricY)
+    SXState.playerPingMetric.Size = UDim2.fromOffset(metricWidth, compact and 19 or 21)
+    SXState.playerFpsMetric.Position = UDim2.fromOffset(contentX + metricWidth + metricGap, metricY)
+    SXState.playerFpsMetric.Size = UDim2.fromOffset(metricWidth, compact and 19 or 21)
+    SXState.playerPingLabel.TextSize = compact and 8 or 9
+    SXState.playerFpsLabel.TextSize = compact and 8 or 9
 
     local bottomY = compact and 73 or 82
     local copyWidth = compact and 61 or 72
-    playerPlaceIdLabel.Position = UDim2.fromOffset(contentX, bottomY)
-    playerPlaceIdLabel.Size = UDim2.new(1, -(contentX + copyWidth + 18), 0, 20)
-    playerPlaceIdLabel.TextSize = compact and 7 or 8
-    playerCopyIdButton.Position = UDim2.new(1, -10, 0, bottomY - 1)
-    playerCopyIdButton.Size = UDim2.fromOffset(copyWidth, compact and 22 or 24)
-    if playerCopyIdTextBox and playerCopyIdTextBox.Parent then
-        playerCopyIdTextBox.Position = playerCopyIdButton.Position
-        playerCopyIdTextBox.Size = playerCopyIdButton.Size
+    SXState.playerPlaceIdLabel.Position = UDim2.fromOffset(contentX, bottomY)
+    SXState.playerPlaceIdLabel.Size = UDim2.new(1, -(contentX + copyWidth + 18), 0, 20)
+    SXState.playerPlaceIdLabel.TextSize = compact and 7 or 8
+    SXState.playerCopyIdButton.Position = UDim2.new(1, -10, 0, bottomY - 1)
+    SXState.playerCopyIdButton.Size = UDim2.fromOffset(copyWidth, compact and 22 or 24)
+    if SXState.playerCopyIdTextBox and SXState.playerCopyIdTextBox.Parent then
+        SXState.playerCopyIdTextBox.Position = SXState.playerCopyIdButton.Position
+        SXState.playerCopyIdTextBox.Size = SXState.playerCopyIdButton.Size
     end
 
     playerStatusTargetPosition = UDim2.new(1, -16, 1, -16) -- bottom-right anchor remains unchanged
@@ -38024,7 +39667,7 @@ local function showPlayerStatusWidget()
         playerStatusFrameTime += math.max(tonumber(dt) or 0, 0)
         if playerStatusFrameTime >= 0.5 then
             local fps = math.floor(playerStatusFrames / math.max(playerStatusFrameTime, 0.001) + 0.5)
-            playerFpsLabel.Text = "FPS  " .. tostring(fps)
+            SXState.playerFpsLabel.Text = "FPS  " .. tostring(fps)
             playerStatusFrames = 0
             playerStatusFrameTime = 0
         end
@@ -38037,9 +39680,9 @@ local function showPlayerStatusWidget()
             end)
             if okPing and type(pingSeconds) == "number" then
                 local pingMs = math.max(0, math.floor(pingSeconds * 1000 + 0.5))
-                playerPingLabel.Text = "PING  " .. tostring(pingMs) .. " ms"
+                SXState.playerPingLabel.Text = "PING  " .. tostring(pingMs) .. " ms"
             else
-                playerPingLabel.Text = "PING  -- ms"
+                SXState.playerPingLabel.Text = "PING  -- ms"
             end
             task.wait(1)
         end
