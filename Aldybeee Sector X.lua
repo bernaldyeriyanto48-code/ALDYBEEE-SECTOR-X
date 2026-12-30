@@ -1965,6 +1965,7 @@ local function runPanicCleanup()
     if type(SXState.adonisBypassRestore) == "function" then pcall(SXState.adonisBypassRestore) end
     if type(SXState.antiRubberbandRestore) == "function" then pcall(SXState.antiRubberbandRestore) end
     if type(SXState.flySafeRestore) == "function" then pcall(SXState.flySafeRestore) end
+    if _G.ALDY_IY_GUI then pcall(function() _G.ALDY_IY_GUI:Destroy() end) _G.ALDY_IY_GUI = nil _G.ALDY_IY_LOADED = nil end
 
 	for i = #securityConnections, 1, -1 do
 		local conn = securityConnections[i]
@@ -38833,6 +38834,37 @@ _G.ALDYBEEE_SECTOR_X_PageEntries = function(tabName)
 	elseif tabName == "SCRIPTBLOX" then
 		return {
 			{title = "SCRIPTBLOX HUB", description = "Cari, favoritkan, salin & jalankan script langsung dari ScriptBlox.", buttonText = "RUN", callback = function() launchScriptBloxHub() end},
+            {title = "INFINITE YIELD FE", description = "Inject IY FE: 450+ command, keyless, client-side.", buttonText = "INJECT", callback = function(action)
+				if _G.ALDY_IY_LOADED then
+					pcall(notify, "IY FE UDAH KEPASANG.", "success")
+					return
+				end
+				action.Text = "WAIT"
+				task.spawn(function()
+					local ok, err = pcall(function()
+						local ls = getgenv().loadstring or loadstring
+						local fn = ls(game:HttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source", true))
+						if type(fn) ~= "function" then error("loadstring balik " .. type(fn)) end
+						fn()
+					end)
+					if ok then
+						_G.ALDY_IY_LOADED = true
+						_G.ALDY_IY_GUI = CoreGui:FindFirstChild("InfiniteYield")
+						action.Text = "LOADED"
+						pcall(notify, "INFINITE YIELD FE INJECTED.", "success")
+					else
+						action.Text = "RETRY"
+						pcall(notify, "IY GAGAL: " .. tostring(err), "error")
+					end
+				end)
+			end},
+			{title = "IY TOGGLE GUI", description = "Sembunyiin / munculin panel IY.", buttonText = "TOGGLE", callback = function()
+				local g = _G.ALDY_IY_GUI or CoreGui:FindFirstChild("InfiniteYield")
+				if not g then pcall(notify, "IY BELUM DIMUAT.", "warn") return end
+				_G.ALDY_IY_GUI = g
+				local root = g:FindFirstChild("Root") or g
+				root.Visible = not root.Visible
+			end},
 		}
         elseif tabName == "TOOLS BACKDOOR" then
 		local T = SXState.sxuServerTools()
